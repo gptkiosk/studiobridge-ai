@@ -35,7 +35,12 @@ Anything with behaviour worth testing lives in the core.
 | `KeyboardSplitter` | Splits the piano into two zones on separate channels with octave shifts. Remembers where each sounding note was sent so its note-off always matches. |
 | `PadMapper` | Turns whatever notes the hardware sends into fixed notes 36-51 on channel 16, and drops pad aftertouch. |
 | `BridgeController` | Settings, pad actions, held keys, pad learning; wires the other objects together with `link(...)`. |
-| `AudioHub` | The deck: three audio rows plus a metronome on `AVAudioEngine`, started on the same sample; key shift; output limiter; optional per-instrument layers; mic meter. |
+| `AudioHub` | The deck: three audio rows plus a metronome on `AVAudioEngine`, started on the same sample; key shift; output limiter; optional per-instrument layers; mic meter; the user's parts (which go round the key shifter); recording from the input with clock-time alignment. |
+| `RecordingSession` | The user's own parts and their takes, per song; joins takes into one file per part, hands them to the deck, and runs the export. |
+| `PartRenderer`, `TakeMath` | Join included takes (newer over older, faded joins), bring the level up, line the result up with the song. |
+| `DrumKit` | The built-in drum kit (the General MIDI set shipped with macOS) played from the pads; turns recorded hits into audio. |
+| `Mixdown`, `VocalChain` | Offline render of the audible mix to WAV or M4A; the vocal effects shared by the deck and the export. |
+| `Coach`, `CoachSession` | AI-suggested drum and piano parts for the song (prompt, tolerant reading of the answer, saved per song) and a step player that lights pads and keys and optionally plays the part. |
 | `SongSession` | Song lookup, OpenRouter sign-in, model list, song idea, lyric rewriting, singing guide, music generation, project files. |
 | `SplitterSession` | Talks to the splitter service: split a song, time lyrics. |
 | `Teleprompter` | Which lyric line is current, from playback position and line timings. |

@@ -53,6 +53,45 @@ public enum AudioDevices {
         }
     }
 
+    /// The system's current default device.
+    public static func defaultID(input: Bool) -> AudioDeviceID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: 0
+        )
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &id) == noErr, id != 0 else { return nil }
+        return id
+    }
+
+    /// The delay the device itself reports between its converters and the clock times the system
+    /// hands out, in seconds. Used to line a recording up with what was playing.
+    public static func latency(of id: AudioDeviceID, input: Bool) -> Double {
+        let scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput
+        func number(_ selector: AudioObjectPropertySelector, on object: AudioObjectID, scope: AudioObjectPropertyScope) -> UInt32 {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: 0)
+            var value: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(object, &address, 0, nil, &size, &value) == noErr ? value : 0
+        }
+        var frames = number(kAudioDevicePropertyLatency, on: id, scope: scope) + number(kAudioDevicePropertySafetyOffset, on: id, scope: scope)
+        var streams = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope, mElement: 0)
+        var size: UInt32 = 0
+        if AudioObjectGetPropertyDataSize(id, &streams, 0, nil, &size) == noErr, size >= UInt32(MemoryLayout<AudioStreamID>.size) {
+            var list = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+            if AudioObjectGetPropertyData(id, &streams, 0, nil, &size, &list) == noErr, let first = list.first {
+                frames += number(kAudioStreamPropertyLatency, on: first, scope: kAudioObjectPropertyScopeGlobal)
+            }
+        }
+        var rateAddress = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
+        var rate: Float64 = 0
+        var rateSize = UInt32(MemoryLayout<Float64>.size)
+        guard AudioObjectGetPropertyData(id, &rateAddress, 0, nil, &rateSize, &rate) == noErr, rate > 0 else { return 0 }
+        return min(Double(frames) / rate, 0.5)
+    }
+
     private static func name(of id: AudioDeviceID) -> String {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioObjectPropertyName,

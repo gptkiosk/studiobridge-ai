@@ -44,6 +44,7 @@ public final class MIDIManager: ObservableObject {
     // Main thread only.
     private var connected: [MIDIEndpointRef: DeviceRole] = [:]
     private var pianoDestination = MIDIEndpointRef()
+    private var padsDestination = MIDIEndpointRef()
     private var nextEventID = 0
     private static let monitorLimit = 60
 
@@ -134,12 +135,13 @@ public final class MIDIManager: ObservableObject {
         connected = present
 
         pianoDestination = 0
+        padsDestination = 0
         for index in 0..<MIDIGetNumberOfDestinations() {
             let destination = MIDIGetDestination(index)
-            if destination != 0, config.role(forPortNamed: MIDIManager.displayName(of: destination)) == .piano {
-                pianoDestination = destination
-                break
-            }
+            guard destination != 0 else { continue }
+            let role = config.role(forPortNamed: MIDIManager.displayName(of: destination))
+            if role == .piano && pianoDestination == 0 { pianoDestination = destination }
+            if role == .pads && padsDestination == 0 { padsDestination = destination }
         }
 
         if pianoName != names[.piano] { pianoName = names[.piano] }
@@ -231,6 +233,15 @@ public final class MIDIManager: ObservableObject {
     public func sendToPiano(_ message: MIDIMessage) -> Bool {
         guard pianoDestination != 0 else { return false }
         MIDIManager.withPacketList(message.bytes) { MIDISend(output, pianoDestination, $0) }
+        return true
+    }
+
+    /// Sends a message to the pad controller itself, which is how its pad lights are asked to
+    /// change. Returns false if it is not connected.
+    @discardableResult
+    public func sendToPads(_ message: MIDIMessage) -> Bool {
+        guard padsDestination != 0 else { return false }
+        MIDIManager.withPacketList(message.bytes) { MIDISend(output, padsDestination, $0) }
         return true
     }
 

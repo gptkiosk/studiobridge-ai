@@ -25,6 +25,38 @@ public struct StemLayer: Identifiable, Equatable {
     public var muted: Bool
 }
 
+/// A part the user recorded or brought in. It plays beside the song's own tracks but does not
+/// follow the key shift, because it was performed in the key that was heard.
+public struct ExtraTrack: Identifiable, Equatable {
+    public let id: Int
+    public var name: String
+    public var url: URL
+    public var volume: Float
+    public var muted: Bool
+    /// Whether the vocal polish is applied.
+    public var polished: Bool
+
+    public init(id: Int, name: String, url: URL, volume: Float, muted: Bool, polished: Bool) {
+        self.id = id
+        self.name = name
+        self.url = url
+        self.volume = volume
+        self.muted = muted
+        self.polished = polished
+    }
+}
+
+/// What a finished recording pass hands back.
+public struct RecordedTake: Equatable {
+    /// The audio that was captured; nil for a pass played on the drum pads.
+    public let url: URL?
+    public let fileStart: Double
+    public let start: Double
+    public let end: Double
+    /// The pad hits of a drum pass.
+    public let hits: [DrumHit]
+}
+
 /// The karaoke deck: three audio stems and a metronome that start on the same sample, a key
 /// shifter, and a level meter for the mixer's inputs.
 ///
@@ -54,11 +86,18 @@ public final class AudioHub: ObservableObject {
     @Published public private(set) var outputChoice: String
     @Published public private(set) var inputChoice: String
     @Published public private(set) var meterOn = false
+    /// The user's own parts, playing alongside the song.
+    @Published public private(set) var extras: [ExtraTrack] = []
+    @Published public private(set) var polish = VocalPolish()
+    @Published public private(set) var isRecording = false
     /// A problem worth showing to the user; nil when there is none.
     @Published public var message: String?
 
     /// Called after the vocal mode has changed.
     public var onModeChanged: ((KaraokeMode) -> Void)?
+
+    /// Called on the main thread when a recording pass ends, however it ended.
+    public var onRecordingFinished: ((RecordedTake) -> Void)?
 
     /// Called shortly after any saved setting changes.
     public var onSettingsChanged: ((DeckSettings) -> Void)?
@@ -82,6 +121,17 @@ public final class AudioHub: ObservableObject {
     private var audioFiles: [AVAudioFile?] = [nil, nil, nil]
     private var layerPlayers: [[AVAudioPlayerNode]] = [[], [], []]
     private var layerFiles: [[AVAudioFile]] = [[], [], []]
+    private var extraPlayers: [AVAudioPlayerNode] = []
+    private var extraFiles: [AVAudioFile] = []
+    private var extraChains: [VocalChain?] = []
+    private let drums = AVAudioUnitSampler()
+    private var drumsLoaded = false
+    private var drumProgram = 0
+    private var recordingDrums = false
+    private var drumHits: [DrumHit] = []
+    private var recordingURL: URL?
+    private var recordingPunch: Double = 0
+    private var recordingLatency: Double = 0
     private var graphBuilt = false
 
     private var startHostTime: UInt64 = 0     // when position `startPosition` is (or was) heard
@@ -231,7 +281,7 @@ public final class AudioHub: ObservableObject {
     }
 
     private func updateDuration() {
-        duration = audioFiles.compactMap { $0 }.map { Double($0.length) / $0.processingFormat.sampleRate }.max() ?? 0
+        duration = (audioFiles.compactMap { $0 } + extraFiles).map { Double($0.length) / $0.processingFormat.sampleRate }.max() ?? 0
         if clock.position > duration { clock.position = 0 }
     }
 
@@ -303,6 +353,11 @@ public final class AudioHub: ObservableObject {
                 player.volume = layers[slot][index].muted ? 0 : gains[slot]
             }
         }
+        // A solo on one of the song's tracks silences the user's parts too.
+        let anySolo = stems.contains { $0.solo }
+        for (index, player) in extraPlayers.enumerated() {
+            player.volume = (extras[index].muted || anySolo) ? 0 : extras[index].volume
+        }
         if clock.countingIn {
             // The count-in is heard even when the metronome is switched off for the song itself.
             players[AudioHub.metronomeSlot].volume = max(stems[AudioHub.metronomeSlot].volume, 0.3)
@@ -338,8 +393,24 @@ public final class AudioHub: ObservableObject {
                 engine.connect(player, to: stemMix, format: layerFiles[slot][index].processingFormat)
             }
         }
+        for index in extraPlayers.indices { attachExtra(index) }
+        engine.attach(drums)
+        engine.connect(drums, to: master, format: clickFormat)
         applyPitch()
         applyGains()
+    }
+
+    private func attachExtra(_ index: Int) {
+        let player = extraPlayers[index]
+        let format = extraFiles[index].processingFormat
+        engine.attach(player)
+        if let chain = extraChains[index] {
+            chain.attach(to: engine)
+            chain.connect(player, to: master, format: format, in: engine)
+            chain.apply(polish)
+        } else {
+            engine.connect(player, to: master, format: format)
+        }
     }
 
     private func connect(_ slot: Int) {
@@ -395,12 +466,16 @@ public final class AudioHub: ObservableObject {
     }
 
     public func play() {
-        guard !isPlaying, canPlay, startEngine() else { return }
+        play(forceCountIn: false)
+    }
+
+    private func play(forceCountIn: Bool) {
+        guard !isPlaying, canPlay || !extraFiles.isEmpty || forceCountIn, startEngine() else { return }
         var position = clock.position
         if duration > 0 && position >= duration - 0.05 { position = 0 }
 
         let barLength = DeckMath.barDuration(bpm: bpm)
-        let countInLength = (countIn && position == 0) ? barLength : 0
+        let countInLength = ((countIn || forceCountIn) && position == 0) ? barLength : 0
         // A short lead gives every player time to be ready, so they all start on the same sample.
         let firstSound = mach_absolute_time() + AVAudioTime.hostTime(forSeconds: 0.15)
         let stemsStart = firstSound + AVAudioTime.hostTime(forSeconds: countInLength)
@@ -416,6 +491,15 @@ public final class AudioHub: ObservableObject {
                 player.scheduleSegment(file, startingFrame: startFrame, frameCount: AVAudioFrameCount(remaining), at: nil, completionHandler: nil)
                 player.play(at: AVAudioTime(hostTime: stemsStart))
             }
+        }
+        // The user's parts go round the key shifter, so they wait as long as it delays the rest.
+        let partsStart = stemsStart + AVAudioTime.hostTime(forSeconds: shifterDelay)
+        for (player, file) in zip(extraPlayers, extraFiles) {
+            let startFrame = AVAudioFramePosition(position * file.processingFormat.sampleRate)
+            let remaining = file.length - startFrame
+            guard remaining > 0 else { continue }
+            player.scheduleSegment(file, startingFrame: startFrame, frameCount: AVAudioFrameCount(remaining), at: nil, completionHandler: nil)
+            player.play(at: AVAudioTime(hostTime: partsStart))
         }
         scheduleClicks(from: position, withCountIn: countInLength > 0)
         players[AudioHub.metronomeSlot].play(at: AVAudioTime(hostTime: firstSound))
@@ -470,10 +554,13 @@ public final class AudioHub: ObservableObject {
     }
 
     private func haltPlayers() {
+        let endedAt = currentPosition()
         if graphBuilt {
             for player in players { player.stop() }
             for player in layerPlayers.joined() { player.stop() }
+            for player in extraPlayers { player.stop() }
         }
+        if isRecording { finishRecording(at: endedAt) }
         clockTimer?.invalidate()
         clockTimer = nil
         isPlaying = false
@@ -516,6 +603,222 @@ public final class AudioHub: ObservableObject {
         clock.position = position
     }
 
+    // MARK: The user's own parts
+
+    private var shifterDelay: Double {
+        return pitch == 0 ? 0 : timePitch.auAudioUnit.latency
+    }
+
+    /// Replaces the user's parts. Files that cannot be opened are left out.
+    public func setExtras(_ tracks: [ExtraTrack]) {
+        let wasPlaying = isPlaying
+        let position = max(0, currentPosition())
+        haltPlayers()
+        for (index, player) in extraPlayers.enumerated() where graphBuilt {
+            engine.detach(player)
+            extraChains[index]?.detach(from: engine)
+        }
+        extraPlayers = []
+        extraFiles = []
+        extraChains = []
+        var kept: [ExtraTrack] = []
+        for track in tracks {
+            guard let file = try? AVAudioFile(forReading: track.url), file.length > 0 else { continue }
+            extraPlayers.append(AVAudioPlayerNode())
+            extraFiles.append(file)
+            extraChains.append(track.polished ? VocalChain() : nil)
+            kept.append(track)
+            if graphBuilt { attachExtra(extraPlayers.count - 1) }
+        }
+        extras = kept
+        updateDuration()
+        clock.position = duration > 0 ? min(position, duration) : 0
+        applyGains()
+        if wasPlaying { play() }
+    }
+
+    public func setExtraMix(id: Int, volume: Float, muted: Bool) {
+        guard let index = extras.firstIndex(where: { $0.id == id }) else { return }
+        extras[index].volume = min(max(volume, 0), 1)
+        extras[index].muted = muted
+        applyGains()
+    }
+
+    public func setPolish(_ value: VocalPolish) {
+        polish = value
+        for chain in extraChains { chain?.apply(value) }
+    }
+
+    /// Everything that is audible now, as a plan for the export. The metronome is left out.
+    public func mixPlan() -> MixPlan {
+        var plan = MixPlan()
+        plan.pitch = pitch
+        plan.polish = polish
+        let gains = DeckMath.gains(stems: stems, mode: mode)
+        let anySolo = stems.contains { $0.solo }
+        for slot in 0..<AudioHub.audioSlots {
+            if !layers[slot].isEmpty {
+                for layer in layers[slot] where !layer.muted {
+                    plan.stems.append(MixPlan.Source(url: layer.url, gain: gains[slot]))
+                }
+            } else if let url = files[slot] {
+                plan.stems.append(MixPlan.Source(url: url, gain: gains[slot]))
+            }
+        }
+        for track in extras {
+            plan.parts.append(MixPlan.Source(url: track.url, gain: (track.muted || anySolo) ? 0 : track.volume, polished: track.polished))
+        }
+        return plan
+    }
+
+    // MARK: Recording
+
+    /// Records the input device into `url` while the song plays. Playback starts a bar before
+    /// the current position (or with a count-in at the very beginning) so there is a run-up.
+    public func startRecording(to url: URL) {
+        guard !isRecording else { return }
+        let punch = isPlaying ? max(0, currentPosition()) : (duration > 0 && clock.position >= duration - 0.05 ? 0 : clock.position)
+        haltPlayers()
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard granted else {
+                    self.message = "Microphone access is off for StudioBridge AI. Turn it on under Privacy, Microphone in System Settings."
+                    return
+                }
+                self.beginRecording(to: url, punch: punch)
+            }
+        }
+    }
+
+    private func beginRecording(to url: URL, punch: Double) {
+        guard !isRecording, !isPlaying else { return }
+        if !meter.isRunning { startMeter() }
+        guard meter.isRunning, let format = meter.format else { return }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: min(format.channelCount, 2),
+            AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false,
+        ]
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forWriting: url, settings: format.channelCount <= 2 ? settings : format.settings,
+                                   commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        } catch {
+            message = "The recording could not be started: \(error.localizedDescription)"
+            return
+        }
+        let start = TakeMath.preRoll(punch: punch, bar: DeckMath.barDuration(bpm: bpm))
+        clock.position = start.position
+        let input = AudioDevices.resolve(chosen: inputChoice, mixerMatches: mixerMatches, input: true, in: devices)?.id ?? AudioDevices.defaultID(input: true)
+        let output = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id ?? AudioDevices.defaultID(input: false)
+        recordingLatency = (input.map { AudioDevices.latency(of: $0, input: true) } ?? 0)
+            + (output.map { AudioDevices.latency(of: $0, input: false) } ?? 0)
+        recordingURL = url
+        recordingPunch = punch
+        meter.startWriting(to: file)
+        play(forceCountIn: start.countIn)
+        guard isPlaying else {
+            _ = meter.stopWriting()
+            recordingURL = nil
+            try? FileManager.default.removeItem(at: url)
+            if message == nil { message = "Recording needs something to play along to. Load a song or switch the metronome on." }
+            return
+        }
+        isRecording = true
+        message = nil
+        applyGains()
+    }
+
+    // MARK: Drum pads
+
+    /// Plays one pad of the built-in kit now, and notes it down when a drum pass is recording.
+    public func hitDrum(pad: Int, velocity: UInt8) {
+        guard DrumKit.pads.indices.contains(pad), DrumKit.isAvailable, startEngine() else { return }
+        if !drumsLoaded {
+            do {
+                try DrumKit.load(into: drums, program: drumProgram)
+                drumsLoaded = true
+            } catch {
+                message = "The built-in drum sounds could not be loaded: \(error.localizedDescription)"
+                return
+            }
+        }
+        drums.startNote(DrumKit.pads[pad].note, withVelocity: min(max(velocity, 1), 127), onChannel: 0)
+        if isRecording && recordingDrums {
+            // What is heard now left the app a moment ago; the hit belongs with what was heard.
+            let time = currentPosition() - recordingLatency - shifterDelay
+            if time >= 0 { drumHits.append(DrumHit(time: time, pad: pad, velocity: velocity)) }
+        }
+    }
+
+    /// Chooses which built-in kit the pads play.
+    public func setDrumKit(_ program: Int) {
+        guard program != drumProgram else { return }
+        drumProgram = program
+        drumsLoaded = false
+    }
+
+    /// Records pad hits while the song plays, with the same run-up as an audio recording.
+    public func startDrumRecording() {
+        guard !isRecording else { return }
+        let punch = isPlaying ? max(0, currentPosition()) : (duration > 0 && clock.position >= duration - 0.05 ? 0 : clock.position)
+        haltPlayers()
+        let start = TakeMath.preRoll(punch: punch, bar: DeckMath.barDuration(bpm: bpm))
+        clock.position = start.position
+        let output = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id ?? AudioDevices.defaultID(input: false)
+        recordingLatency = output.map { AudioDevices.latency(of: $0, input: false) } ?? 0
+        recordingPunch = punch
+        recordingURL = nil
+        drumHits = []
+        play(forceCountIn: start.countIn)
+        guard isPlaying else {
+            if message == nil { message = "Recording needs something to play along to. Load a song or switch the metronome on." }
+            return
+        }
+        recordingDrums = true
+        isRecording = true
+        message = nil
+    }
+
+    /// Ends the recording pass and stops the music where it is.
+    public func stopRecording() {
+        guard isRecording else { return }
+        pause()
+    }
+
+    private func finishRecording(at endedAt: Double) {
+        isRecording = false
+        if recordingDrums {
+            recordingDrums = false
+            let hits = drumHits.filter { $0.time >= recordingPunch - 0.05 }
+            drumHits = []
+            guard !hits.isEmpty else {
+                message = "No pads were hit, so that take was not kept."
+                return
+            }
+            onRecordingFinished?(RecordedTake(url: nil, fileStart: 0, start: recordingPunch, end: endedAt, hits: hits))
+            return
+        }
+        guard let url = recordingURL else { return }
+        recordingURL = nil
+        guard let firstHostTime = meter.stopWriting() else {
+            try? FileManager.default.removeItem(at: url)
+            message = "Nothing arrived from the input, so that take was not kept."
+            return
+        }
+        let elapsed = firstHostTime >= startHostTime
+            ? AVAudioTime.seconds(forHostTime: firstHostTime - startHostTime)
+            : -AVAudioTime.seconds(forHostTime: startHostTime - firstHostTime)
+        let fileStart = TakeMath.fileStart(startPosition: startPosition, elapsed: elapsed, latency: recordingLatency + shifterDelay)
+        guard endedAt - recordingPunch > 0.3 else {
+            try? FileManager.default.removeItem(at: url)
+            message = "That take was too short to keep."
+            return
+        }
+        onRecordingFinished?(RecordedTake(url: url, fileStart: fileStart, start: recordingPunch, end: endedAt, hits: []))
+    }
+
     // MARK: Metronome
 
     private func scheduleClicks(from position: Double, withCountIn: Bool) {
@@ -551,6 +854,7 @@ public final class AudioHub: ObservableObject {
 
     public func setMeter(on: Bool) {
         if !on {
+            if isRecording { pause() }
             meter.stop()
             meterTimer?.invalidate()
             meterTimer = nil

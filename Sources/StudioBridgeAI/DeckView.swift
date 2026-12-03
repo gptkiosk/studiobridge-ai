@@ -312,7 +312,7 @@ private struct DevicesRow: View {
     }
 }
 
-private struct MeterBar: View {
+struct MeterBar: View {
     let label: String
     let level: Float
     let clipping: Bool

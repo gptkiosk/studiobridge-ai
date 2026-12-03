@@ -23,11 +23,11 @@ enum ScreenshotMode {
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: nil)
             let scene = try makeScene(in: work)
-            let tabs: [(ConsoleView.ConsoleTab, String)] = [(.song, "create"), (.lyrics, "practice"), (.deck, "mix"), (.hardware, "hardware")]
+            let tabs: [(ConsoleView.ConsoleTab, String)] = [(.song, "create"), (.learn, "learn-drums"), (.learn, "learn-piano"), (.lyrics, "practice"), (.record, "record"), (.deck, "mix"), (.hardware, "hardware")]
             for (tab, name) in tabs {
                 let size = NSSize(width: 980, height: 720)
                 let view = ConsoleView(bridge: scene.bridge, hub: scene.hub, session: scene.session, prompter: scene.prompter,
-                                       chords: scene.chords, splitter: scene.splitter, initialTab: tab)
+                                       chords: scene.chords, splitter: scene.splitter, recording: scene.recording, coach: scene.coach, initialTab: tab, learnPiano: name == "learn-piano")
                     .frame(width: size.width, height: size.height)
                 let host = NSHostingView(rootView: view)
                 let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
@@ -60,6 +60,8 @@ enum ScreenshotMode {
         let prompter: Teleprompter
         let chords: ChordPlayer
         let splitter: SplitterSession
+        let recording: RecordingSession
+        let coach: CoachSession
         let keep: Any
     }
 
@@ -135,6 +137,57 @@ enum ScreenshotMode {
         bridge.handle(.noteOn(channel: 1, note: 60, velocity: 90), from: .piano)
         bridge.handle(.noteOn(channel: 1, note: 64, velocity: 90), from: .piano)
         bridge.handle(.noteOn(channel: 1, note: 27, velocity: 100), from: .pads)
-        return Scene(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, keep: lyricsLink)
+
+        // A vocal with two takes, a guitar part and a drum part, as a real session would leave them.
+        let takes = TakeStore.folder(in: folder)
+        try FileManager.default.createDirectory(at: takes, withIntermediateDirectories: true, attributes: nil)
+        let tone = MusicGenerator.wav(pcm16: Data((0..<8_000 * 20).flatMap { index -> [UInt8] in
+            let value = Int16(sin(Double(index) * 0.2) * 6_000)
+            return [UInt8(truncatingIfNeeded: value), UInt8(truncatingIfNeeded: value >> 8)]
+        }), sampleRate: 8_000, channels: 1)
+        for name in ["My vocal take.wav", "My vocal take 2.wav", "Guitar take.wav"] { try tone.write(to: takes.appendingPathComponent(name)) }
+        try JSONEncoder().encode([DrumHit(time: 1, pad: 0, velocity: 100), DrumHit(time: 1.5, pad: 1, velocity: 90)])
+            .write(to: takes.appendingPathComponent("Drums take.json"))
+        var example = SongRecording()
+        example.parts = [
+            Part(id: 0, name: "My vocal", isVocal: true, takes: [
+                Take(id: 3, file: "My vocal take.wav", fileStart: 0, start: 2, end: 20),
+                Take(id: 4, file: "My vocal take 2.wav", fileStart: 9, start: 11, end: 19),
+            ]),
+            Part(id: 1, name: "Guitar", isVocal: false, level: 0.6, takes: [Take(id: 5, file: "Guitar take.wav", fileStart: 4, start: 6, end: 22)]),
+            Part(id: 2, name: "Drums", isVocal: false, isDrums: true, takes: [Take(id: 6, file: "Drums take.json", fileStart: 0, start: 0, end: 30)]),
+        ]
+        example.nextID = 7
+        try TakeStore.save(example, song: folder)
+        let recording = RecordingSession(hub: hub)
+        recording.setFolder(folder)
+        RunLoop.main.run(until: Date().addingTimeInterval(1.5))     // the takes are joined off the main thread
+        hub.seek(to: 14)
+
+        // A lesson as the AI would return it, stopped part-way through a bar.
+        try Coach.save(Lesson(
+            drums: try Coach.parseDrums(#"""
+            {"kit":"808","why":"Soft, deep 808 sounds sit under the electric piano without crowding the vocal.",
+             "patterns":[{"name":"Start here","tip":"Kick on one and three, snare on two and four. Count out loud.","lanes":[{"pad":1,"steps":[1,9]},{"pad":2,"steps":[5,13]}]},
+                         {"name":"Main groove","tip":"Keep the hats light and even; let the rim answer the kick.","lanes":[{"pad":1,"steps":[1,8,11]},{"pad":10,"steps":[5,13]},{"pad":3,"steps":[1,3,5,7,9,11,13,15]},{"pad":14,"steps":[4,12]}]},
+                         {"name":"Chorus","tip":"Open the hat on the last step to lift into the next bar.","lanes":[{"pad":1,"steps":[1,7,9,11]},{"pad":2,"steps":[5,13]},{"pad":3,"steps":[1,3,5,7,9,11,13]},{"pad":4,"steps":[15]},{"pad":9,"steps":[5,13]}]},
+                         {"name":"Fill","tip":"Walk down the toms and land on the crash.","lanes":[{"pad":2,"steps":[9,10]},{"pad":7,"steps":[11,12]},{"pad":6,"steps":[13,14]},{"pad":5,"steps":[15,16]}]}],
+             "practice":["Tap the kick and snare of Start here at half speed until it feels automatic.","Add the hats with your other hand, still at half speed.","Move up to three-quarter speed, then full speed.","Play the Main groove along with the song, and drop in the Fill before each chorus."]}
+            """#),
+            piano: try Coach.parsePiano(#"""
+            {"style":"Soft, held electric-piano chords with a gentle push on the off-beat.",
+             "bars":[{"chord":"Am7","left":[45],"right":[57,60,64,67],"steps":[1,7,11]},{"chord":"Fmaj7","left":[41],"right":[57,60,64,65],"steps":[1,7,11]},
+                     {"chord":"Dm7","left":[38],"right":[57,60,62,65],"steps":[1,7]},{"chord":"E7","left":[40],"right":[56,59,62,64],"steps":[1,7]}],
+             "practice":["Play only the left-hand notes, one per chord, along with the song.","Learn the four right-hand shapes; notice how few fingers move between them.","Put the hands together at half speed, then add the off-beat push."]}
+            """#, song: song)
+        ), song: folder)
+        let coach = CoachSession(session: session)
+        coach.tempo = { 94 }
+        coach.setFolder(folder)
+        recording.setDrumKit(25)
+        coach.demonstrate = false
+        coach.toggle(.drums(0))
+        return Scene(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter,
+                     recording: recording, coach: coach, keep: lyricsLink)
     }
 }

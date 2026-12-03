@@ -304,6 +304,17 @@ public final class SongSession: ObservableObject {
         return key
     }
 
+    /// Asks the chosen AI model something on behalf of another screen, with the same retries as
+    /// the songwriting requests. Fails straight away when nobody is signed in.
+    public func ask<Value>(system: String, user: String, read: @escaping (String) throws -> Value,
+                           completion: @escaping (Result<Value, Error>) -> Void) {
+        guard let key = secrets.read(KeychainStore.openRouterAccount), !key.isEmpty else {
+            completion(.failure(ServiceError("Sign in to OpenRouter on the Create tab first.")))
+            return
+        }
+        OpenRouter.ask(model: model, system: system, user: user, apiKey: key, using: client, read: read, completion: completion)
+    }
+
     /// Asks the AI how to sing each line, with a guide melody in the song's key.
     public func createSingingGuide() {
         guard let blueprint = blueprint else {

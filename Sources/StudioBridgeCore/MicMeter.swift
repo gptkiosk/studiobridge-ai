@@ -10,6 +10,10 @@ final class MicMeter {
     private var peakLeft: Float = 0
     private var peakRight: Float = 0
     private(set) var isRunning = false
+    /// The format the input delivers while running.
+    private(set) var format: AVAudioFormat?
+    private var file: AVAudioFile?
+    private var firstHostTime: UInt64?
 
     func start(deviceID: AudioDeviceID?) throws {
         stop()
@@ -23,8 +27,10 @@ final class MicMeter {
         }
         // A small buffer is requested so the meter can refresh 25 times a second; the system may
         // hand over larger ones, in which case the meter simply updates less often.
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        self.format = format
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, when in
             self?.measure(buffer)
+            self?.write(buffer, at: when)
         }
         engine.prepare()
         do {
@@ -41,7 +47,9 @@ final class MicMeter {
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         isRunning = false
+        format = nil
         lock.lock()
+        file = nil
         peakLeft = 0
         peakRight = 0
         lock.unlock()
@@ -69,5 +77,32 @@ final class MicMeter {
         peakLeft = max(peakLeft, left)
         peakRight = max(peakRight, right)
         lock.unlock()
+    }
+
+    // MARK: Recording
+
+    /// Starts copying everything the input delivers into `file`.
+    func startWriting(to file: AVAudioFile) {
+        lock.lock()
+        self.file = file
+        firstHostTime = nil
+        lock.unlock()
+    }
+
+    /// Stops copying and returns the clock time of the first sample written, or nil if nothing
+    /// arrived. Letting go of the file closes it.
+    func stopWriting() -> UInt64? {
+        lock.lock(); defer { lock.unlock() }
+        file = nil
+        return firstHostTime
+    }
+
+    private func write(_ buffer: AVAudioPCMBuffer, at when: AVAudioTime) {
+        lock.lock(); defer { lock.unlock() }
+        guard let file = file, buffer.frameLength > 0 else { return }
+        if firstHostTime == nil {
+            firstHostTime = when.isHostTimeValid ? when.hostTime : mach_absolute_time()
+        }
+        try? file.write(from: buffer)
     }
 }

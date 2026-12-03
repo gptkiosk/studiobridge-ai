@@ -10,6 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let prompter: Teleprompter
     private let chords: ChordPlayer
     private let splitter: SplitterSession
+    private let recording: RecordingSession
+    private let coach: CoachSession
+    private var folderLink: AnyCancellable?
     private var lyricsLink: AnyCancellable?
     private var clockLink: AnyCancellable?
     private var statusItem: NSStatusItem?
@@ -27,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         prompter = Teleprompter(beatsPerLine: config.song.beatsPerLine)
         chords = ChordPlayer(midi: bridge.midi)
         splitter = SplitterSession(settings: config.splitter)
+        recording = RecordingSession(hub: hub)
+        coach = CoachSession(session: session)
         super.init()
     }
 
@@ -50,6 +55,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             guard let self = self, self.hub.duration > 0 else { return }
             self.prompter.follow(position: position)
         }
+        // One-way: recordings belong to whichever song is open.
+        folderLink = session.$projectFolder.sink { [weak self] folder in
+            self?.recording.setFolder(folder)
+            self?.coach.setFolder(folder)
+        }
+        // The coach plays through the same kit and piano as the user, and lights the pads.
+        coach.tempo = { [weak self] in self?.hub.bpm ?? 100 }
+        coach.onDrum = { [weak self] pad, velocity in self?.hub.hitDrum(pad: pad, velocity: velocity) }
+        coach.onPiano = { [weak self] message in self?.bridge.midi.sendToPiano(message) }
+        coach.onPads = { [weak self] pads in self?.bridge.lightPads(pads) }
+        bridge.onDrumHit = { [weak self] pad, velocity in
+            self?.hub.hitDrum(pad: pad, velocity: velocity)
+        }
         session.restore()
         bridge.link(splitter: splitter, hub: hub, teleprompter: prompter)
         splitter.importSetup(from: AppConfig.defaultURL.deletingLastPathComponent().appendingPathComponent("splitter-setup.json"))
@@ -58,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        coach.stop()
         chords.stop()
         session.flush()
         hub.shutDown()
@@ -120,7 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.05, blue: 0.09, alpha: 1)
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 660)
-        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter))
+        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach))
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("StudioBridgeConsole3")

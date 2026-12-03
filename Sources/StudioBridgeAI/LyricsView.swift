@@ -140,7 +140,7 @@ struct LyricsView: View {
                     Stepper(value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }), in: 1...32) {
                         Text("\(prompter.beatsPerLine) beats a line at \(hub.bpm) BPM").font(.system(size: 12))
                     }
-                    Text("Load a song on the Karaoke tab to have the words follow the music.")
+                    Text("Load a song on the Mix tab to have the words follow the music.")
                         .font(.system(size: 12))
                         .foregroundColor(Theme.faint)
                 }
@@ -220,7 +220,7 @@ struct LyricsView: View {
                 VStack(spacing: 8) {
                     Image(systemName: "music.mic").font(.system(size: 34)).foregroundColor(Theme.faint)
                     Text("No lyrics yet").font(.system(size: 17, weight: .semibold))
-                    Text("Create a song idea on the Song tab, or press Edit lyrics and type your own.")
+                    Text("Create a song idea on the Create tab, or press Edit lyrics and type your own.")
                         .foregroundColor(Theme.dim)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

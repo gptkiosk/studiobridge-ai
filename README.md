@@ -1,23 +1,29 @@
 # StudioBridge AI
 
 A macOS app that turns a small home studio into a place where someone with little music
-experience can write, generate, practise and perform a song. It connects a digital piano, a pad
+experience can write, generate, practise, record and finish a song. It connects a digital piano, a pad
 controller and a USB mixer to Ableton Live, and adds AI songwriting, music generation, vocal
-splitting and a karaoke-style practice view.
+splitting, a karaoke-style practice view, and recording of your own voice, instruments and
+pad drums on top of the AI backing, mixed down to one finished file.
 
-![Practice view: lyrics follow the music, with singing guidance under each line](docs/screenshots/practice.png)
+![Sing view: lyrics follow the music, with singing guidance under each line](docs/screenshots/practice.png)
 
 ## What it does
 
 | | |
 | --- | --- |
 | **Create** | Pick a reference song for its feel, and get an original song idea: title, tempo, key, chords, lyrics. One button then generates the full song with a guide singer, splits it into parts and times the lyrics. |
-| **Practice** | Large lyrics that follow the music, with start-over, rewind and scrub controls. A singing guide adds a direction and a guide melody under each line. Turn the guide singer down or off as you improve. |
+| **Learn** | The AI suggests a drum kit and drum patterns for the pads, and a piano part for the song's chords, from very easy upward. The app plays them or just lights the pads and keys in time, at half, three-quarter or full speed. One button puts a drum pattern into the song. |
+| **Sing** | Large lyrics that follow the music, with start-over, rewind and scrub controls. A singing guide adds a direction and a guide melody under each line. Turn the guide singer down or off as you improve. |
+| **Record** | Record your voice and instruments over the song, section by section, and keep the best takes. Play a built-in drum kit from the pads. Bring in audio made elsewhere. A vocal polish and one button save the finished song as a WAV or M4A. |
 | **Mix** | A deck with backing, rhythm and vocal rows, key shift, metronome, and switches for individual instruments. Split any song into parts. Drag files straight into Ableton Live. |
 | **Hardware** | Keyboard split, a 4x4 pad deck that drives Ableton scenes and recording, a MIDI monitor, and a level meter for the mixer's microphones. |
 
 <p>
 <img src="docs/screenshots/create.png" width="49%" alt="Create tab">
+<img src="docs/screenshots/learn-drums.png" width="49%" alt="Learn tab, drums">
+<img src="docs/screenshots/learn-piano.png" width="49%" alt="Learn tab, piano">
+<img src="docs/screenshots/record.png" width="49%" alt="Record tab">
 <img src="docs/screenshots/mix.png" width="49%" alt="Mix tab">
 <img src="docs/screenshots/hardware.png" width="49%" alt="Hardware tab">
 </p>

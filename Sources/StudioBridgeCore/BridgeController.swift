@@ -21,6 +21,12 @@ public final class BridgeController: ObservableObject {
     /// While learning: the 0-based index of the pad waiting to be pressed.
     @Published public private(set) var learningPad: Int?
 
+    /// When on, the pads play the built-in drum kit and nothing is sent to Live.
+    @Published public private(set) var drumMode = false
+
+    /// Called with a 0-based pad index and velocity for every hit while `drumMode` is on.
+    public var onDrumHit: ((Int, UInt8) -> Void)?
+
     /// Called when a freshly generated song should go straight to the stem splitter.
     public var onSplitRequested: ((URL) -> Void)?
 
@@ -88,6 +94,27 @@ public final class BridgeController: ObservableObject {
         guard deck != config.deck else { return }
         config.deck = deck
         save()
+    }
+
+    private var litPads: Set<Int> = []
+
+    /// Asks the pad controller to light exactly these pads (0-based), by sending it the notes
+    /// its pads use. Whether the lights respond depends on the controller's MIDI template.
+    public func lightPads(_ pads: Set<Int>) {
+        guard pads != litPads else { return }
+        for pad in litPads.subtracting(pads) where config.padNotes.indices.contains(pad) {
+            midi.sendToPads(.noteOff(channel: 1, note: config.padNotes[pad], velocity: 0))
+        }
+        for pad in pads.subtracting(litPads) where config.padNotes.indices.contains(pad) {
+            midi.sendToPads(.noteOn(channel: 1, note: config.padNotes[pad], velocity: 127))
+        }
+        litPads = pads
+    }
+
+    public func setDrumMode(_ on: Bool) {
+        guard on != drumMode else { return }
+        drumMode = on
+        if learningPad == nil { mapper.setSilent(on) }
     }
 
     /// Lets the karaoke deck keep pad 8's light in step when the mode is changed on screen.
@@ -211,9 +238,14 @@ public final class BridgeController: ObservableObject {
             heldKeys.insert(note)
         case let (.piano, .noteOff(_, note, _)):
             heldKeys.remove(note)
-        case let (.pads, .noteOn(_, note, _)):
+        case let (.pads, .noteOn(_, note, velocity)):
             if learningPad != nil {
                 learn(note)
+            } else if drumMode {
+                if let index = mapper.padIndex(forNote: note) {
+                    pressedPads.insert(index)
+                    onDrumHit?(index, velocity)
+                }
             } else if let index = mapper.padIndex(forNote: note) {
                 pressedPads.insert(index)
                 applyState(for: config.padActions[index])
@@ -241,6 +273,10 @@ public final class BridgeController: ObservableObject {
     /// A click on an on-screen pad: does what pressing the hardware pad does.
     public func tapPad(_ index: Int) {
         guard learningPad == nil, config.padActions.indices.contains(index) else { return }
+        if drumMode {
+            onDrumHit?(index, 100)
+            return
+        }
         let action = config.padActions[index]
         if !action.isLocal {
             let note = PadMapper.outputNote(forPad: index)
@@ -279,7 +315,7 @@ public final class BridgeController: ObservableObject {
         guard learningPad != nil else { return }
         learned = []
         learningPad = nil
-        mapper.setSilent(false)
+        mapper.setSilent(drumMode)
     }
 
     private func learn(_ note: UInt8) {
@@ -294,7 +330,7 @@ public final class BridgeController: ObservableObject {
         mapper.update(notes: learned, actions: config.padActions)
         learned = []
         learningPad = nil
-        mapper.setSilent(false)
+        mapper.setSilent(drumMode)
         save()
     }
 }

@@ -25,11 +25,19 @@ The tests cover the core library: MIDI decoding, the keyboard splitter, pad mapp
 learning, deck gain maths, settings compatibility with older config files, song lookup and
 ranking, blueprint and singing-guide parsing, the complete search-to-saved-song flow, OpenRouter
 sign-in including a real listener on localhost, music generation, the splitter client, lyric
-alignment, and the links between pads, deck and teleprompter. Network services and the Keychain
+alignment, take joining and alignment arithmetic, drum hit timing and rendering, the offline
+export (including a key shift, the vocal effects and both file formats), the recording session
+against a real deck object, the coach (reading AI answers, the step player, putting a pattern into a song), and the links
+between pads, deck and teleprompter. Network services and the Keychain
 are replaced by stand-ins (`HTTPClient`, `SecretStore`), so the tests need neither.
 
-They do not cover: the SwiftUI views, sound actually coming out, real MIDI hardware, or the real
-external services.
+They do not cover: the SwiftUI views, recording from a real input, real MIDI hardware, or the
+real external services. One test plays parts and pad drums through the real audio output; it is
+skipped unless asked for, because CI machines have no audio device:
+
+```sh
+STUDIOBRIDGE_LIVE=1 swift test --filter testLivePlaybackOfPartsAndDrums
+```
 
 ## Screenshots and the layout check
 

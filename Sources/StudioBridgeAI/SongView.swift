@@ -273,11 +273,11 @@ struct SongView: View {
                         .disabled(session.isWorking || splitter.isWorking || !session.hasKey || !splitter.isConfigured)
                         .help(splitter.isConfigured
                               ? "Generates the song, then splits it so the guide vocal can be turned down or off"
-                              : "Set up the splitter on the Karaoke tab first")
+                              : "Set up the splitter on the Mix tab first")
                         self.splitStatus
                         Spacer(minLength: 0)
                     }
-                    Text("One step: the song is generated with a guide singer, then split into backing, rhythm and vocals and loaded on the Karaoke tab. Or make one piece at a time:")
+                    Text("One step: the song is generated with a guide singer, then split into backing, rhythm and vocals and loaded on the Mix tab. Or make one piece at a time:")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -294,7 +294,7 @@ struct SongView: View {
                         }
                         Spacer()
                     }
-                    Text("These use OpenRouter's paid music models and are charged to your OpenRouter credit each time you press a button. The result is saved in the song's folder and loaded into the Backing track slot on the Karaoke tab.")
+                    Text("These use OpenRouter's paid music models and are charged to your OpenRouter credit each time you press a button. The result is saved in the song's folder and loaded into the Backing track slot on the Mix tab.")
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

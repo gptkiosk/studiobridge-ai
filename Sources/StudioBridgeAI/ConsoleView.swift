@@ -12,14 +12,17 @@ struct ConsoleView: View {
     let prompter: Teleprompter
     let chords: ChordPlayer
     let splitter: SplitterSession
+    let recording: RecordingSession
+    let coach: CoachSession
+    private let learnPiano: Bool
     @State private var tab: ConsoleTab
 
     enum ConsoleTab: Hashable {
-        case song, lyrics, deck, hardware
+        case song, learn, lyrics, record, deck, hardware
     }
 
     init(bridge: BridgeController, hub: AudioHub, session: SongSession, prompter: Teleprompter, chords: ChordPlayer,
-         splitter: SplitterSession, initialTab: ConsoleTab = .song) {
+         splitter: SplitterSession, recording: RecordingSession, coach: CoachSession, initialTab: ConsoleTab = .song, learnPiano: Bool = false) {
         _tab = State(initialValue: initialTab)
         self.bridge = bridge
         self.midi = bridge.midi
@@ -28,6 +31,9 @@ struct ConsoleView: View {
         self.prompter = prompter
         self.chords = chords
         self.splitter = splitter
+        self.recording = recording
+        self.coach = coach
+        self.learnPiano = learnPiano
     }
 
     var body: some View {
@@ -93,6 +99,11 @@ struct ConsoleView: View {
                 SongView(session: session, chords: chords, splitter: splitter)
             } else if tab == .lyrics {
                 LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter)
+            } else if tab == .learn {
+                LearnView(coach: coach, recording: recording, hub: hub, bridge: bridge, session: session,
+                          initial: learnPiano ? .piano : .drums)
+            } else if tab == .record {
+                RecordView(recording: recording, hub: hub, bridge: bridge, session: session, prompter: prompter)
             } else if tab == .deck {
                 DeckView(hub: hub, splitter: splitter)
             } else {
@@ -160,7 +171,9 @@ private struct TabBar: View {
 
     private static let tabs: [(ConsoleView.ConsoleTab, String, String)] = [
         (.song, "Create", "sparkles"),
-        (.lyrics, "Practice", "music.mic"),
+        (.learn, "Learn", "graduationcap.fill"),
+        (.lyrics, "Sing", "music.mic"),
+        (.record, "Record", "record.circle"),
         (.deck, "Mix", "slider.horizontal.3"),
         (.hardware, "Hardware", "pianokeys"),
     ]
@@ -174,7 +187,7 @@ private struct TabBar: View {
                         Text(title).font(.system(size: 13, weight: .semibold))
                     }
                     .foregroundColor(self.selection == tab ? .white : Theme.dim)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 12)
                     .padding(.vertical, 7)
                     .background(
                         Group {

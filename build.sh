@@ -1,8 +1,9 @@
 #!/bin/sh
 # Builds "StudioBridge AI.app" into build/.
 #
-# The app is ad-hoc signed, not signed with a Developer ID and not notarized. On the Mac that
-# built it, it opens normally. Copied to another Mac, the first launch needs right-click > Open.
+# The app is signed with the keychain's code signing identity when there is one (see "Signing"
+# below), otherwise ad-hoc. It is not notarized: on the Mac that built it, it opens normally;
+# downloaded to another Mac, the first launch needs right-click > Open.
 #
 #   ./build.sh                 # universal (Intel + Apple silicon), macOS 11 or later
 #   NATIVE_ONLY=1 ./build.sh   # only this Mac's architecture (faster)
@@ -71,7 +72,23 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 
-codesign --force --sign - "$app"
+# Signing. macOS ties Keychain access and the microphone permission to the app's signature.
+# An ad-hoc signature ("-") is different for every build, so each new build is asked again.
+# A real signing identity gives every build the same signature, and the permissions stick.
+#   STUDIOBRIDGE_SIGN_IDENTITY="name or hash"   use this identity
+#   STUDIOBRIDGE_SIGN_IDENTITY=-                 force an ad-hoc signature
+# Unset: the first valid code signing identity in the keychain, or ad-hoc when there is none.
+identity=${STUDIOBRIDGE_SIGN_IDENTITY:-}
+if [ -z "$identity" ]; then
+  identity=$(security find-identity -v -p codesigning 2>/dev/null | awk '/^ *1\)/ {print $2}')
+  [ -n "$identity" ] || identity=-
+fi
+codesign --force --sign "$identity" "$app"
+if [ "$identity" = - ]; then
+  echo "Signed ad-hoc: Keychain and microphone access will be asked for again after each build."
+else
+  echo "Signed with a stable identity: Keychain and microphone access carry over between builds."
+fi
 
 echo "Built $app"
 echo "Architectures: $(lipo -archs "$app/Contents/MacOS/StudioBridgeAI"), minimum macOS $min_os"

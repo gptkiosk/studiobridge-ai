@@ -227,6 +227,60 @@ the new look, the practice view following real playback, tap timing, and layer s
 
 Settings live in `~/Library/Application Support/StudioBridge AI/config.json`.
 
+### Recording, parts, pad drums and export (2026-12-03)
+
+- **Record tab:** parts (a vocal plus any number of instruments), takes per part with a
+  one-bar run-up, newer takes replacing older ones where they overlap, per-part level and
+  on/off, bringing in a finished audio file as a part.
+- **Alignment:** a take is placed using the clock time of its first sample against the clock
+  time playback started, less the delays the input and output devices report and the key
+  shifter's delay. A Timing control shifts all recordings by hand.
+- **Pad drums:** with a drum part chosen the pads play the General MIDI drum kit shipped with
+  macOS and send nothing to Live; passes are stored as hits and rendered to audio, optionally
+  pulled onto eighth or sixteenth notes.
+- **Vocal polish:** equaliser, dynamics and plate reverb on vocal parts, the same chain live
+  and in the export.
+- **Export:** offline render of the audible mix (rows, instrument switches, key shift, guide
+  singer setting, the user's parts, output limiter) to WAV or M4A in the song's `Finished`
+  folder.
+
+Checked on 2026-12-03 on the Mac mini: 129 unit tests (one skipped unless asked for); the
+skipped one run by hand against the real audio output, covering parts playing through the
+polish chain (including a one-channel file, which crashed the first version and was fixed), a
+live key shift, and a drum pass recorded from the count-in with two hits 0.3 s apart read back
+within 80 ms; a universal build with a macOS 11 minimum; off-screen renders of all five tabs.
+
+**Not yet checked: anything on the Intel Mac.** In particular recording from the MG10XU has
+never been run, so whether takes land in time with the music, how the polish sounds on a real
+voice, and whether the mixer feeds playback back into the recording are all unknown. The pad
+drums have not been played from the real Maschine.
+
+### Learn tab and stable signing (2026-12-03)
+
+- **Learn tab:** AI-suggested drum part (kit choice among six built-in kits, one-bar patterns,
+  practice steps) and piano part (both hands per chord, right-hand rhythm). A step player shows
+  the part on a pad picture, a step grid and the keyboard strip, and can play it through the
+  kit or the piano at 50, 75 or 100% speed. A drum pattern can be laid under the whole song as
+  a take. The Practice tab is now called Sing.
+- **Pad lights:** the app sends note-on and note-off for the lit pads to the pad controller's
+  own port. Whether the Maschine Mikro MK3 lights its pads from these in MIDI mode is unknown.
+- **Signing:** `build.sh` signs with the keychain's code signing identity when there is one, so
+  the app's signature no longer changes with every build. macOS ties Keychain access and the
+  microphone permission to that signature.
+
+Checked on 2026-12-03 on the Mac mini: 139 unit tests (one skipped unless asked for); the six
+kit programs load from the system sound set and produce different snare sounds (two further
+programs sounded identical to Standard and were left out); off-screen renders of all seven
+screens; the signed build verifies on the Intel Mac and starts there.
+
+**Not yet checked:** any AI drum or piano suggestion from a real model (the reading of answers
+is tested against written examples only); the Learn tab on the Intel Mac; hearing the piano play
+a suggested part; pad lights on the real Maschine; whether macOS now keeps the Keychain and
+microphone permissions across builds (one more approval of each is expected first).
+
+Not built: effects played from the pads over the mix; instrument sounds played from the P-125
+keys inside the app.
+
 ## AI backend
 
 Decided 2026-12-02: all AI runs on cloud APIs, through **OpenRouter** wherever it has a suitable
