@@ -13,6 +13,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 app="$here/build/StudioBridge AI.app"
 bundle_id=${STUDIOBRIDGE_BUNDLE_ID:-com.bamcio.studiobridge}
 version=0.1.0
+commit=$(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo dev)
 
 # The compiler is called directly instead of through "swift build": the build system in recent
 # Xcode versions refuses deployment targets below macOS 12 (or silently raises them), while the
@@ -65,6 +66,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>1</string>
+  <key>StudioBridgeCommit</key><string>$commit</string>
   <key>LSMinimumSystemVersion</key><string>$min_os</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>

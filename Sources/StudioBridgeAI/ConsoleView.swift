@@ -116,9 +116,11 @@ struct ConsoleView: View {
                     }
                 }
             }
+
+            AppFooter()
         }
         .padding(.horizontal, 18)
-        .padding(.bottom, 16)
+        .padding(.bottom, 10)
         .padding(.top, 8)
         .frame(minWidth: 900, minHeight: 660)
         .background(Theme.background.edgesIgnoringSafeArea(.all))
@@ -324,6 +326,35 @@ private struct StatusChip: View {
         .background(Capsule().fill(Theme.surfaceWell))
         .overlay(Capsule().stroke(connected ? Theme.good.opacity(0.35) : Theme.stroke, lineWidth: 1))
         .help(connected ? "\(label): connected" : hint)
+    }
+}
+
+/// Standard Bamcio ownership and version footer.
+private struct AppFooter: View {
+    private static let version: String = {
+        let info = Bundle.main.infoDictionary
+        return (info?["CFBundleShortVersionString"] as? String) ?? "0.1.0"
+    }()
+
+    private static let commit: String = {
+        let info = Bundle.main.infoDictionary
+        return (info?["StudioBridgeCommit"] as? String) ?? "dev"
+    }()
+
+    var body: some View {
+        VStack(spacing: 5) {
+            StudioDivider()
+            VStack(spacing: 2) {
+                Text("© 2026 StudioBridge AI · Bamcio LLC")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.dim)
+                Text("v\(AppFooter.version) · local · build \(AppFooter.commit)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(Theme.faint)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 2)
+        }
     }
 }
 
