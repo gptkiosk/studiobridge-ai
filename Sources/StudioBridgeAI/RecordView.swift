@@ -3,18 +3,14 @@ import StudioBridgeCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Record: add your own voice and instruments on top of the song, pick the best takes, and
-/// save the finished song as one file.
+/// Record: add your own voice, acoustic guitar, piano, and pad drums over the song,
+/// pick the best takes, and save the finished song as one file.
 struct RecordView: View {
     @ObservedObject var recording: RecordingSession
     @ObservedObject var hub: AudioHub
     @ObservedObject var bridge: BridgeController
     @ObservedObject var session: SongSession
     @ObservedObject var prompter: Teleprompter
-
-    private var partOptions: [StudioDropdown<Int>.Option] {
-        return recording.recording.parts.map { StudioDropdown.Option(value: $0.id, label: $0.name) }
-    }
 
     private static let snapOptions: [StudioDropdown<Int>.Option] = [
         StudioDropdown.Option(value: 0, label: "As played"),
@@ -48,10 +44,10 @@ struct RecordView: View {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(spacing: 12) {
                         Card { self.nowSinging }
-                        Card { self.source }
+                        Card { self.inputMonitor }
                     }
                     Card { self.parts }
-                        .frame(width: 452)
+                        .frame(width: 458)
                 }
                 .frame(maxHeight: .infinity)
                 Card { self.finish }
@@ -106,7 +102,7 @@ struct RecordView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 108, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
     }
 
     private func nextLine(after current: Int?, in lines: [LyricSheet.Line]) -> String {
@@ -114,48 +110,32 @@ struct RecordView: View {
         return lines.indices.contains(next) ? lines[next].text : ""
     }
 
-    // MARK: What is being recorded
+    // MARK: Active input monitor (follows whichever part is armed on the right)
 
-    private var source: some View {
+    private var inputMonitor: some View {
         let part = recording.armedPart
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                Text("Record into")
+                Text("RECORDING INTO")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.1)
+                    .foregroundColor(Theme.faint)
+                Text(part?.name ?? "My vocal")
                     .font(.system(size: 13.5, weight: .bold))
-                    .foregroundColor(Theme.ink)
-                StudioDropdown(
-                    selection: Binding(get: { self.recording.armed }, set: { self.recording.arm($0) }),
-                    options: partOptions
-                )
-                .frame(width: 156)
-                .disabled(hub.isRecording)
-                Spacer(minLength: 0)
-                Menu {
-                    ForEach(["Guitar", "Piano", "Bass", "Strings", "Other instrument"], id: \.self) { name in
-                        Button(name) { self.recording.addPart(named: name) }
-                    }
-                    Divider()
-                    Button("Drums on the pads") { self.recording.addPart(named: "Drums", drums: true) }
-                        .disabled(!DrumKit.isAvailable)
-                } label: {
-                    Label("Add a part", systemImage: "plus")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundColor(Theme.ink)
+                    .foregroundColor(Theme.accentGold)
+                Spacer()
+                if part?.isDrums != true {
+                    Text(hub.resolvedInputName)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(Theme.dim)
                 }
-                .menuStyle(BorderlessButtonMenuStyle())
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5.5)
-                .background(RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous).fill(Theme.surfaceRaised))
-                .overlay(RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous).stroke(Theme.strokeStrong, lineWidth: 1))
-                .frame(width: 120)
-                .disabled(hub.isRecording)
             }
 
             if part?.isDrums == true {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         Image(systemName: "square.grid.4x3.fill").foregroundColor(Theme.accentGold)
-                        Text("The Maschine pads play the built-in drum kit. Try them now; press Record to keep a pass.")
+                        Text("Your Maschine pads play the built-in drum kit. Tap to test, then press Record.")
                             .font(.system(size: 12)).foregroundColor(Theme.dim)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -175,28 +155,17 @@ struct RecordView: View {
                         .foregroundColor(Theme.faint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(11)
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
             } else {
-                // Recessed Yamaha mixer input meter panel
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Text("MIXER INPUT LEVELS")
-                            .font(.system(size: 10, weight: .bold))
-                            .tracking(1.1)
-                            .foregroundColor(Theme.faint)
-                        Spacer()
-                        Text(hub.resolvedInputName)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(Theme.dim)
-                    }
                     MeterBar(label: "L  Mic 1", level: hub.levels.left, clipping: hub.levels.clipLeft, active: hub.meterOn)
                     MeterBar(label: "R  Mic 2", level: hub.levels.right, clipping: hub.levels.clipRight, active: hub.meterOn)
                     StudioDivider()
                     StudioCheckbox(
-                        title: "Show live input levels",
+                        title: "Show live mixer levels",
                         isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) })
                     )
                 }
@@ -220,19 +189,41 @@ struct RecordView: View {
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
-    // MARK: Parts and takes
+    // MARK: Parts and takes (click any part to arm it)
 
     private var parts: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Your parts")
-                    .font(.system(size: 13.5, weight: .bold))
-                    .foregroundColor(Theme.ink)
-                Spacer()
-                Text("Checked takes play in the mix")
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.faint)
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Your parts")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundColor(Theme.ink)
+                    Text("Click a part to arm it · checked takes play in the mix")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
+                }
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(["Acoustic Guitar", "Piano", "Bass", "Strings", "Other instrument"], id: \.self) { name in
+                        Button(name) { self.recording.addPart(named: name) }
+                    }
+                    Divider()
+                    Button("Drums on the pads") { self.recording.addPart(named: "Drums", drums: true) }
+                        .disabled(!DrumKit.isAvailable)
+                } label: {
+                    Label("Add a part", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                }
+                .menuStyle(BorderlessButtonMenuStyle())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous).fill(Theme.surfaceRaised))
+                .overlay(RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous).stroke(Theme.strokeStrong, lineWidth: 1))
+                .frame(width: 116)
+                .disabled(hub.isRecording)
             }
+
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 9) {
                     ForEach(recording.recording.parts) { part in

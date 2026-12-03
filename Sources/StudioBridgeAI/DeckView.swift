@@ -3,29 +3,27 @@ import StudioBridgeCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The karaoke deck: transport, vocal mode, key shift, the three audio slots, metronome, and mixer I/O.
+/// Mix: transport, vocal mode, key shift, three-row stem deck, splitter, and metronome.
+/// Audio device & splitter configuration live in Studio Settings so this screen stays focused on mixing.
 struct DeckView: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
+    var onOpenSettings: () -> Void = {}
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             PracticeTransport(hub: hub, clock: hub.clock)
 
             Card {
-                VStack(spacing: 9) {
+                VStack(spacing: 11) {
                     ForEach(0..<AudioHub.audioSlots, id: \.self) { slot in
                         StemRow(hub: self.hub, slot: slot)
                     }
                     StudioDivider()
-                    SplitRow(hub: hub, splitter: splitter)
+                    SplitRow(hub: hub, splitter: splitter, onOpenSettings: onOpenSettings)
                     StudioDivider()
-                    MetronomeRow(hub: hub)
+                    MetronomeRow(hub: hub, onOpenSettings: onOpenSettings)
                 }
-            }
-
-            Card {
-                DevicesRow(hub: hub, levels: hub.levels)
             }
 
             if let message = hub.message {
@@ -73,10 +71,10 @@ private struct StemRow: View {
                 trackHeight: 4.5,
                 thumbSize: 13
             )
-            .frame(width: 110)
+            .frame(width: 116)
             .help("Volume")
         }
-        .frame(height: 36)
+        .frame(height: 38)
     }
 
     /// The row's separate instruments, when the song was split that finely.
@@ -106,7 +104,6 @@ private struct StemRow: View {
     private var fileArea: some View {
         HStack(spacing: 6) {
             if let url = hub.files[slot] {
-                // Drag this badge onto an Ableton Live track or into the Finder.
                 HStack(spacing: 5) {
                     Image(systemName: "waveform")
                         .foregroundColor(Theme.accentGold)
@@ -173,9 +170,7 @@ private struct StemRow: View {
 private struct SplitRow: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
-    @State private var address = ""
-    @State private var secret = ""
-    @State private var showSetup = false
+    let onOpenSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -204,31 +199,11 @@ private struct SplitRow: View {
                 }
                 statusText
                 Spacer(minLength: 0)
-                Button(action: {
-                    self.address = self.splitter.address
-                    self.secret = ""
-                    self.showSetup.toggle()
-                }) {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 14))
+                if !splitter.isConfigured {
+                    Button("Set up splitter…") { self.onOpenSettings() }
                 }
-                .buttonStyle(PlainButtonStyle())
-                .foregroundColor(splitter.isConfigured ? Theme.dim : Theme.warn)
-                .help("Splitter address and secret")
             }
-            if showSetup || !splitter.isConfigured {
-                HStack(spacing: 8) {
-                    StudioTextField(placeholder: "Splitter address, e.g. http://my-mac.local:8765", text: $address)
-                    StudioSecureField(placeholder: splitter.hasSecret ? "secret saved; type to replace" : "secret", text: $secret)
-                        .frame(width: 200)
-                    Button("Save") {
-                        self.splitter.configure(address: self.address, secret: self.secret)
-                        self.secret = ""
-                        self.showSetup = false
-                    }
-                }
-                .onAppear { self.address = self.splitter.address }
-            }
+
             if !splitter.parts.isEmpty {
                 HStack(spacing: 6) {
                     Text("Instruments").font(.system(size: 11.5)).foregroundColor(Theme.dim)
@@ -263,6 +238,7 @@ private struct SplitRow: View {
 
 private struct MetronomeRow: View {
     @ObservedObject var hub: AudioHub
+    let onOpenSettings: () -> Void
 
     var body: some View {
         let slot = AudioHub.metronomeSlot
@@ -288,68 +264,29 @@ private struct MetronomeRow: View {
 
             Spacer()
 
+            Button(action: onOpenSettings) {
+                HStack(spacing: 5) {
+                    Image(systemName: "speaker.wave.2")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.accentGold)
+                    Text(hub.resolvedOutputName)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Theme.dim)
+                        .lineLimit(1)
+                }
+            }
+            .help("Change audio output or mixer input in Studio Settings")
+
             StudioSlider(
                 value: Binding(get: { Double(state.volume) }, set: { self.hub.setVolume(Float($0), slot: slot) }),
                 range: 0...1,
                 trackHeight: 4.5,
                 thumbSize: 13
             )
-            .frame(width: 110)
+            .frame(width: 116)
             .help("Click volume")
         }
-        .frame(height: 30)
-    }
-}
-
-private struct DevicesRow: View {
-    @ObservedObject var hub: AudioHub
-    @ObservedObject var levels: MicLevels
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Plays through")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(Theme.dim)
-                deviceDropdown(
-                    choice: hub.outputChoice,
-                    automatic: hub.resolvedOutputName,
-                    names: hub.devices.filter { $0.outputChannels > 0 }.map { $0.name },
-                    set: { self.hub.setOutputDevice($0) }
-                )
-            }
-            .frame(width: 240, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
-                    StudioCheckbox(
-                        title: "Mic meter",
-                        isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) }),
-                        bold: true
-                    )
-                    deviceDropdown(
-                        choice: hub.inputChoice,
-                        automatic: hub.resolvedInputName,
-                        names: hub.devices.filter { $0.inputChannels > 0 }.map { $0.name },
-                        set: { self.hub.setInputDevice($0) }
-                    )
-                    .frame(width: 224)
-                }
-                MeterBar(label: "L  Mic 1", level: levels.left, clipping: levels.clipLeft, active: hub.meterOn)
-                MeterBar(label: "R  Mic 2", level: levels.right, clipping: levels.clipRight, active: hub.meterOn)
-            }
-        }
-    }
-
-    private func deviceDropdown(choice: String, automatic: String, names: [String], set: @escaping (String) -> Void) -> some View {
-        var options = [StudioDropdown<String>.Option(value: "", label: "Automatic (\(automatic))")]
-        for name in names {
-            options.append(StudioDropdown.Option(value: name, label: name))
-        }
-        return StudioDropdown(
-            selection: Binding(get: { choice }, set: set),
-            options: options
-        )
+        .frame(height: 32)
     }
 }
 

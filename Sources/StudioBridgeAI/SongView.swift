@@ -2,21 +2,24 @@ import AppKit
 import StudioBridgeCore
 import SwiftUI
 
-/// "Inspired By": pick a reference song, get an original starting point, audition its chords.
+/// Create: pick a song vibe, generate an original song idea, audition chords, and make the music.
+/// Account setup lives in Studio Settings so this screen stays focused on songwriting.
 struct SongView: View {
     @ObservedObject var session: SongSession
     @ObservedObject var chords: ChordPlayer
     @ObservedObject var splitter: SplitterSession
-    @State private var keyEntry = ""
-    @State private var showModels = false
+    var onOpenSettings: () -> Void = {}
+
+    @State private var showMore = false
     @State private var playNote: String?
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                referenceCard
-                keyCard
-                createRow
+            VStack(alignment: .leading, spacing: 12) {
+                if !session.hasKey {
+                    setupBanner
+                }
+                inspirationCard
                 if let blueprint = session.blueprint {
                     blueprintCard(blueprint)
                 }
@@ -25,23 +28,48 @@ struct SongView: View {
         }
     }
 
-    // MARK: Reference song
+    // MARK: First-time OpenRouter setup banner (hidden once signed in)
 
-    private var referenceCard: some View {
+    private var setupBanner: some View {
         Card {
-            VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 12) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 14))
+                    .foregroundColor(Theme.warn)
+                Text("Sign in with OpenRouter to generate original song ideas, lyrics, and music.")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Theme.ink)
+                Spacer()
+                Button(action: {
+                    self.session.signInWithOpenRouter { url in NSWorkspace.shared.open(url) }
+                }) {
+                    Text("Sign in with OpenRouter").font(.system(size: 12.5, weight: .bold))
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(session.isWorking)
+                Button("Settings") { self.onOpenSettings() }
+            }
+        }
+    }
+
+    // MARK: Song inspiration + Create button
+
+    private var inspirationCard: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Pick a song you like the feel of")
-                        .font(.system(size: 14, weight: .bold))
+                    Text("Start a new song")
+                        .font(.system(size: 14.5, weight: .bold))
                         .foregroundColor(Theme.ink)
                     Spacer()
-                    Text("Style reference only — your song is original")
+                    Text("Style reference only — your chords, words & title are original")
                         .font(.system(size: 11.5))
                         .foregroundColor(Theme.faint)
                 }
+
                 HStack(spacing: 8) {
                     StudioTextField(
-                        placeholder: "Song and artist, for example: Dreams Fleetwood Mac",
+                        placeholder: "Pick a song you like the feel of (e.g. Dreams Fleetwood Mac)",
                         text: $session.query,
                         icon: "magnifyingglass",
                         onCommit: { self.session.search() }
@@ -49,6 +77,7 @@ struct SongView: View {
                     Button("Find") { self.session.search() }
                         .disabled(session.isWorking)
                 }
+
                 ForEach(session.matches) { match in
                     HStack(spacing: 8) {
                         Image(systemName: self.session.selected == match ? "largecircle.fill.circle" : "circle")
@@ -64,6 +93,7 @@ struct SongView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { self.session.select(match) }
                 }
+
                 if !session.matches.isEmpty {
                     HStack(spacing: 8) {
                         Image(systemName: session.selected == nil ? "largecircle.fill.circle" : "circle")
@@ -76,148 +106,45 @@ struct SongView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { self.session.useTypedText() }
                 }
-                HStack(spacing: 8) {
+
+                HStack(spacing: 10) {
                     Text("About")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(Theme.dim)
-                        .frame(width: 42, alignment: .leading)
+                        .frame(width: 40, alignment: .leading)
                     StudioTextField(
                         placeholder: "What should your song be about? (optional)",
                         text: $session.theme
                     )
-                }
-            }
-        }
-    }
-
-    // MARK: Key
-
-    private var keyCard: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 8) {
-                if session.hasKey {
-                    HStack(spacing: 12) {
-                        HStack(spacing: 7) {
-                            Circle()
-                                .fill(Theme.good)
-                                .frame(width: 8, height: 8)
-                                .shadow(color: Theme.good.opacity(0.65), radius: 4)
-                            Text("OpenRouter connected")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(Theme.ink)
+                    Button(action: {
+                        self.session.createBlueprint()
+                    }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                            Text("Create song idea").font(.system(size: 13, weight: .bold))
                         }
-                        Rectangle()
-                            .fill(Theme.stroke)
-                            .frame(width: 1, height: 18)
-                        HStack(spacing: 8) {
-                            Text("Model")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(Theme.dim)
-                            modelPickerButton
-                        }
-                        Spacer(minLength: 8)
-                        Button("Remove key") { self.session.removeKey() }
                     }
-                } else {
-                    Text("Your OpenRouter account")
-                        .font(.system(size: 14, weight: .bold))
-                        .foregroundColor(Theme.ink)
+                    .buttonStyle(PrimaryButtonStyle())
+                    .disabled(session.isWorking || session.reference == nil || !session.hasKey)
+                }
+
+                if session.isWorking || hasVisibleStatus {
                     HStack(spacing: 10) {
-                        Button(action: {
-                            self.session.signInWithOpenRouter { url in NSWorkspace.shared.open(url) }
-                        }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "person.crop.circle.badge.checkmark")
-                                Text("Sign in with OpenRouter").font(.system(size: 13, weight: .semibold))
-                            }
+                        if session.isWorking {
+                            ProgressView().controlSize(.small)
+                            Button("Cancel") { self.session.cancel() }
                         }
-                        .disabled(session.isWorking)
-                        Text("Opens openrouter.ai in your browser. Your key is stored only in your Mac's Keychain.")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(Theme.dim)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack(spacing: 8) {
-                        Text("or")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(Theme.faint)
-                        StudioSecureField(placeholder: "paste a key you already have", text: $keyEntry, onCommit: { self.saveKey() })
-                        Button("Save key") { self.saveKey() }
-                            .disabled(keyEntry.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                    HStack(spacing: 8) {
-                        Text("Model")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(Theme.dim)
-                        modelPickerButton
-                        Text("\"openrouter/free\" picks a free model for you.")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(Theme.faint)
+                        statusText
+                        Spacer()
                     }
                 }
             }
         }
     }
 
-    private var modelPickerButton: some View {
-        Button(action: {
-            self.session.loadModels()
-            self.showModels = true
-        }) {
-            HStack(spacing: 8) {
-                Text(session.model)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundColor(Theme.ink)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundColor(Theme.accentGold.opacity(0.85))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(minWidth: 210, maxWidth: 260, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
-                    .fill(Theme.surfaceWell)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
-                    .stroke(Theme.strokeStrong, lineWidth: 1)
-            )
-        }
-        .buttonStyle(PlainButtonStyle())
-        .popover(isPresented: $showModels, arrowEdge: .bottom) {
-            ModelPicker(session: self.session, isPresented: self.$showModels)
-        }
-    }
-
-    private func saveKey() {
-        session.saveKey(keyEntry)
-        keyEntry = ""
-    }
-
-    // MARK: Create
-
-    private var createRow: some View {
-        HStack(spacing: 10) {
-            Button(action: {
-                self.session.createBlueprint()
-            }) {
-                HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                    Text("Create my song idea").font(.system(size: 13.5, weight: .bold))
-                }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(session.isWorking || session.reference == nil || !session.hasKey)
-            if session.isWorking {
-                ProgressView().controlSize(.small)
-                Button("Cancel") { self.session.cancel() }
-            }
-            statusText
-            Spacer()
-        }
+    private var hasVisibleStatus: Bool {
+        if case .idle = session.status { return false }
+        return true
     }
 
     private var statusText: some View {
@@ -237,10 +164,10 @@ struct SongView: View {
 
     private func blueprintCard(_ blueprint: VibeBlueprint) -> some View {
         Card {
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .center, spacing: 10) {
                     Text(blueprint.title)
-                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .font(.system(size: 20, weight: .heavy, design: .rounded))
                         .foregroundColor(Theme.ink)
                     Text("\(blueprint.bpm) BPM  ·  \(blueprint.key.title)")
                         .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
@@ -251,24 +178,12 @@ struct SongView: View {
                         .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 1))
                     Spacer()
                 }
+
                 if !blueprint.groove.isEmpty {
                     Text(blueprint.groove)
                         .font(.system(size: 13))
-                        .foregroundColor(Theme.ink.opacity(0.92))
+                        .foregroundColor(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let notes = blueprint.styleNotes, !notes.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("STYLE NOTES")
-                            .font(.system(size: 10, weight: .bold))
-                            .tracking(1.1)
-                            .foregroundColor(Theme.faint)
-                        Text(notes)
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.dim)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
 
                 if !blueprint.chords.isEmpty {
@@ -278,31 +193,32 @@ struct SongView: View {
                                 let playing = (self.chords.playingIndex == index)
                                 VStack(spacing: 3) {
                                     Text(chord.symbol)
-                                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                                        .font(.system(size: 16, weight: .heavy, design: .rounded))
                                         .foregroundColor(playing ? Theme.inkOnAccent : Theme.ink)
                                     Text(self.beatsText(chord.beats))
                                         .font(.system(size: 10.5))
                                         .foregroundColor(playing ? Theme.inkOnAccent.opacity(0.75) : Theme.dim)
                                 }
-                                .frame(minWidth: 62)
-                                .padding(.vertical, 7)
-                                .padding(.horizontal, 8)
+                                .frame(minWidth: 68)
+                                .padding(.vertical, 8)
+                                .padding(.horizontal, 10)
                                 .background(
                                     Group {
                                         if playing {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.warmBarGradient)
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.warmBarGradient)
                                         } else {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceWell)
+                                            RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell)
                                         }
                                     }
                                 )
                                 .overlay(
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
                                         .stroke(playing ? Theme.accentGold : Theme.strokeStrong, lineWidth: 1)
                                 )
                             }
                         }
                     }
+
                     HStack(spacing: 8) {
                         Button("Play on piano") { self.play(blueprint, on: .piano) }
                         Button("Play in Ableton") { self.play(blueprint, on: .live) }
@@ -330,42 +246,20 @@ struct SongView: View {
                     }
                 }
 
-                if !blueprint.musicPrompt.isEmpty {
-                    StudioDivider()
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("BACKING-TRACK DESCRIPTION")
-                                .font(.system(size: 10, weight: .bold))
-                                .tracking(1.1)
-                                .foregroundColor(Theme.faint)
-                            Text(blueprint.musicPrompt)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(Theme.dim)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button("Copy") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(blueprint.musicPrompt, forType: .string)
-                        }
-                    }
-                }
-
                 StudioDivider()
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Make the music")
-                        .font(.system(size: 13.5, weight: .bold))
-                        .foregroundColor(Theme.ink)
-                    HStack(spacing: 10) {
+
+                // Primary music generation action + collapsible advanced options
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
                         Button(action: { self.session.generateMusic(.song, thenSplit: true) }) {
-                            VStack(spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "wand.and.stars")
-                                    Text("Make my karaoke song").font(.system(size: 13, weight: .bold))
+                            HStack(spacing: 7) {
+                                Image(systemName: "wand.and.stars")
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("Make my song").font(.system(size: 13.5, weight: .bold))
+                                    Text("generates backing + guide singer, splits stems & times lyrics · ~$0.08")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(Theme.inkOnAccent.opacity(0.78))
                                 }
-                                Text("full song with AI vocals, then split · about $0.08")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(Theme.inkOnAccent.opacity(0.78))
                             }
                             .padding(.vertical, 2)
                             .padding(.horizontal, 4)
@@ -374,27 +268,75 @@ struct SongView: View {
                         .disabled(session.isWorking || splitter.isWorking || !session.hasKey || !splitter.isConfigured)
                         .help(splitter.isConfigured
                               ? "Generates the song, then splits it so the guide vocal can be turned down or off"
-                              : "Set up the splitter on the Mix tab first")
+                              : "Set up the local splitter in Studio Settings first")
+
                         self.splitStatus
                         Spacer(minLength: 0)
-                    }
-                    HStack(spacing: 8) {
-                        ForEach(MusicGenerator.Kind.allCases, id: \.self) { kind in
-                            Button(action: { self.session.generateMusic(kind) }) {
-                                VStack(spacing: 1) {
-                                    Text(kind.title).font(.system(size: 12, weight: .semibold))
-                                    Text(kind.priceHint).font(.system(size: 10)).foregroundColor(Theme.dim)
-                                }
-                                .padding(.vertical, 2)
+
+                        Button(action: { self.showMore.toggle() }) {
+                            HStack(spacing: 5) {
+                                Text(showMore ? "Less options" : "More options")
+                                Image(systemName: showMore ? "chevron.up" : "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
                             }
-                            .disabled(self.session.isWorking || !self.session.hasKey)
                         }
-                        Spacer()
                     }
-                    Text("Paid OpenRouter music models save straight to this song's folder and load onto the Mix tab. Lyrics are ready on the Sing tab.")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(Theme.faint)
-                        .fixedSize(horizontal: false, vertical: true)
+
+                    if showMore {
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(spacing: 8) {
+                                Text("Or generate one clip:")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(Theme.dim)
+                                ForEach(MusicGenerator.Kind.allCases, id: \.self) { kind in
+                                    Button(action: { self.session.generateMusic(kind) }) {
+                                        HStack(spacing: 5) {
+                                            Text(kind.title).font(.system(size: 12, weight: .semibold))
+                                            Text(kind.priceHint).font(.system(size: 10.5)).foregroundColor(Theme.dim)
+                                        }
+                                    }
+                                    .disabled(self.session.isWorking || !self.session.hasKey)
+                                }
+                                Spacer()
+                            }
+
+                            if let notes = blueprint.styleNotes, !notes.isEmpty {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("STYLE NOTES")
+                                        .font(.system(size: 10, weight: .bold))
+                                        .tracking(1.1)
+                                        .foregroundColor(Theme.faint)
+                                    Text(notes)
+                                        .font(.system(size: 12))
+                                        .foregroundColor(Theme.dim)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+
+                            if !blueprint.musicPrompt.isEmpty {
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("AI MUSIC PROMPT")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .tracking(1.1)
+                                            .foregroundColor(Theme.faint)
+                                        Text(blueprint.musicPrompt)
+                                            .font(.system(size: 12))
+                                            .foregroundColor(Theme.dim)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    Spacer()
+                                    Button("Copy") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(blueprint.musicPrompt, forType: .string)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(11)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                    }
                 }
             }
         }

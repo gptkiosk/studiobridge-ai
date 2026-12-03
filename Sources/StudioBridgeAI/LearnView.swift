@@ -71,7 +71,7 @@ struct LearnView: View {
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(coach.isWorking || session.blueprint == nil || !session.hasKey)
-            .help("Uses the AI model chosen on the Create tab")
+            .help("Uses the AI model chosen in Studio Settings")
 
             if coach.isWorking { ProgressView().controlSize(.small) }
             self.statusLine
@@ -87,7 +87,7 @@ struct LearnView: View {
         switch coach.status {
         case .idle:
             if session.blueprint == nil { return StatusText(kind: .idle, text: "Make or open a song on the Create tab first.") }
-            if !session.hasKey { return StatusText(kind: .idle, text: "Sign in on the Create tab to get suggestions.") }
+            if !session.hasKey { return StatusText(kind: .idle, text: "Sign in via Studio Settings to get suggestions.") }
             return StatusText(kind: .idle, text: "")
         case let .working(text): return StatusText(kind: .working, text: text)
         case let .failed(text): return StatusText(kind: .failed, text: text)
@@ -164,7 +164,7 @@ struct LearnView: View {
     }
 
     private func steps(_ lines: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             Text("HOW TO PRACTISE")
                 .font(.system(size: 10.5, weight: .bold))
                 .tracking(1.1)
@@ -174,7 +174,7 @@ struct LearnView: View {
                     Text("\(index + 1)")
                         .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
                         .foregroundColor(Theme.accentGold)
-                        .frame(width: 20, height: 20)
+                        .frame(width: 19, height: 19)
                         .background(Circle().fill(Theme.surfaceWell))
                         .overlay(Circle().stroke(Theme.accent.opacity(0.45), lineWidth: 1))
                     Text(line)
@@ -212,23 +212,7 @@ struct LearnView: View {
         let index = min(pattern, lesson.patterns.count - 1)
         let current = lesson.patterns[index]
         let active = coach.playing == .drums(index)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text("Kit")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(Theme.ink)
-                StudioDropdown(
-                    selection: Binding(get: { self.recording.recording.drumKit }, set: { self.recording.setDrumKit($0) }),
-                    options: kitOptions
-                )
-                .frame(width: 128)
-                .help("Suggested: \(DrumKit.kitName(lesson.kit)). Changing it changes the drums in the song too.")
-                Text(lesson.why)
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
                 ForEach(Array(lesson.patterns.enumerated()), id: \.offset) { position, item in
                     let selected = (position == index)
@@ -254,6 +238,7 @@ struct LearnView: View {
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
+                Spacer(minLength: 0)
             }
 
             if !current.tip.isEmpty {
@@ -311,7 +296,7 @@ struct LearnView: View {
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                                         .stroke(now ? Theme.accentGold : (hit ? Theme.accentGold.opacity(0.45) : Theme.stroke), lineWidth: now ? 1.5 : 0.75)
                                 )
-                                .frame(height: 34)
+                                .frame(height: 32)
                                 .frame(maxWidth: .infinity)
                                 .padding(.leading, step % 4 == 0 && step > 0 ? 6 : 0)
                         }
@@ -322,11 +307,16 @@ struct LearnView: View {
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceWell))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
 
-            Spacer(minLength: 4)
+            // Practice guide sits neatly right below the sequencer so neither column has dead space
+            if !lesson.practice.isEmpty {
+                self.steps(lesson.practice)
+                    .padding(.top, 2)
+            }
 
+            Spacer(minLength: 4)
             StudioDivider()
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 8) {
                 self.practiceControls(.drums(index), listenTitle: "Listen")
                 HStack(spacing: 10) {
                     Button(action: { self.recording.addPattern(current.lanes.map { ($0.pad, $0.steps) }, named: current.name) }) {
@@ -357,7 +347,7 @@ struct LearnView: View {
     private func padGuide(_ lesson: DrumLesson) -> some View {
         let index = min(pattern, lesson.patterns.count - 1)
         let used = lesson.patterns[index].usedPads
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text("Your Maschine pads")
                     .font(.system(size: 13.5, weight: .bold))
@@ -367,6 +357,7 @@ struct LearnView: View {
                     .font(.system(size: 11))
                     .foregroundColor(Theme.faint)
             }
+
             VStack(spacing: 6) {
                 ForEach(LearnView.padRows, id: \.self) { row in
                     HStack(spacing: 6) {
@@ -376,16 +367,36 @@ struct LearnView: View {
                     }
                 }
             }
-            .padding(8)
+            .padding(9)
             .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
             .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+
             Text("Lit pads are used in this pattern and flash in time.")
-                .font(.system(size: 11)).foregroundColor(Theme.faint)
+                .font(.system(size: 11.5)).foregroundColor(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
-            if !lesson.practice.isEmpty {
-                StudioDivider()
-                self.steps(lesson.practice)
+
+            StudioDivider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 8) {
+                    Text("DRUM KIT")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(1.1)
+                        .foregroundColor(Theme.accentGold)
+                    Spacer()
+                    StudioDropdown(
+                        selection: Binding(get: { self.recording.recording.drumKit }, set: { self.recording.setDrumKit($0) }),
+                        options: kitOptions
+                    )
+                    .frame(width: 136)
+                    .help("Suggested: \(DrumKit.kitName(lesson.kit)). Changing it changes the drums in the song too.")
+                }
+                Text(lesson.why)
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.dim)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
@@ -394,7 +405,6 @@ struct LearnView: View {
         let lit = coach.litPads.contains(pad)
         let pressed = bridge.pressedPads.contains(pad)
         return ZStack(alignment: .topLeading) {
-            // Warm Maschine silicone pad look
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(
                     lit
@@ -424,7 +434,7 @@ struct LearnView: View {
             .foregroundColor((lit || used) ? Theme.inkOnAccent : Theme.faint)
             .padding(5)
         }
-        .frame(height: 50)
+        .frame(height: 58)
         .contentShape(Rectangle())
         .onTapGesture { self.bridge.tapPad(pad) }
     }
@@ -485,7 +495,6 @@ struct LearnView: View {
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.warn.opacity(0.28), lineWidth: 1))
             }
 
-            // Chord bar progression
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Array(lesson.bars.enumerated()), id: \.offset) { position, bar in
@@ -512,13 +521,11 @@ struct LearnView: View {
                 }
             }
 
-            // Left & Right hand readout displays
             HStack(spacing: 12) {
                 self.handCard("LEFT HAND", current.left, tint: Theme.accentGold)
                 self.handCard("RIGHT HAND", current.right, tint: Theme.yamahaBlue)
             }
 
-            // Rhythm grid + Yamaha P-125 keyboard inside a recessed instrument panel
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 4) {
                     Text("Right hand")
@@ -545,7 +552,7 @@ struct LearnView: View {
                     key: bridge.config.key,
                     splitNote: nil
                 )
-                .frame(height: 104)
+                .frame(height: 108)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -557,7 +564,6 @@ struct LearnView: View {
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
 
             Spacer(minLength: 4)
-
             StudioDivider()
 
             VStack(alignment: .leading, spacing: 6) {

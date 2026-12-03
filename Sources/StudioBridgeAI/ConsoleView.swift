@@ -7,15 +7,16 @@ import SwiftUI
 struct ConsoleView: View {
     @ObservedObject var bridge: BridgeController
     @ObservedObject var midi: MIDIManager
+    @ObservedObject var session: SongSession
+    @ObservedObject var splitter: SplitterSession
     let hub: AudioHub
-    let session: SongSession
     let prompter: Teleprompter
     let chords: ChordPlayer
-    let splitter: SplitterSession
     let recording: RecordingSession
     let coach: CoachSession
     private let learnPiano: Bool
     @State private var tab: ConsoleTab
+    @State private var showSettings = false
 
     enum ConsoleTab: Hashable {
         case song, learn, lyrics, record, deck, hardware
@@ -36,6 +37,10 @@ struct ConsoleView: View {
         self.learnPiano = learnPiano
     }
 
+    private var needsSetup: Bool {
+        return !session.hasKey || !splitter.isConfigured
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
@@ -47,6 +52,24 @@ struct ConsoleView: View {
                                hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
                     StatusChip(label: "Pads", connected: midi.padsName != nil,
                                hint: "Maschine Mikro MK3: connect by USB, in MIDI mode.")
+                    Button(action: { self.showSettings = true }) {
+                        ZStack(alignment: .topTrailing) {
+                            Image(systemName: "gearshape.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(Theme.dim)
+                                .frame(width: 28, height: 26)
+                                .background(Circle().fill(Theme.surfaceWell))
+                                .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                            if needsSetup {
+                                Circle()
+                                    .fill(Theme.warn)
+                                    .frame(width: 7, height: 7)
+                                    .offset(x: 1, y: -1)
+                            }
+                        }
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Studio Settings: OpenRouter account, Yamaha mixer audio routing, splitter & Ableton ports")
                 }
             }
 
@@ -65,7 +88,7 @@ struct ConsoleView: View {
                 Card {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("Keyboard")
+                            Text("Yamaha P-125 Keyboard")
                                 .font(.system(size: 13.5, weight: .bold))
                                 .foregroundColor(Theme.ink)
                             Text("dots mark the notes of " + bridge.config.key.title)
@@ -78,7 +101,7 @@ struct ConsoleView: View {
                             key: bridge.config.key,
                             splitNote: bridge.config.split.enabled ? bridge.config.split.splitNote : nil
                         )
-                        .frame(height: 58)
+                        .frame(height: 64)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
@@ -96,12 +119,22 @@ struct ConsoleView: View {
         .buttonStyle(SoftButtonStyle())
         .accentColor(Theme.accent)
         .foregroundColor(Theme.ink)
+        .sheet(isPresented: $showSettings) {
+            StudioSettingsSheet(
+                bridge: self.bridge,
+                midi: self.midi,
+                hub: self.hub,
+                session: self.session,
+                splitter: self.splitter,
+                isPresented: self.$showSettings
+            )
+        }
     }
 
     private var content: some View {
         Group {
             if tab == .song {
-                SongView(session: session, chords: chords, splitter: splitter)
+                SongView(session: session, chords: chords, splitter: splitter, onOpenSettings: { self.showSettings = true })
             } else if tab == .lyrics {
                 LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter)
             } else if tab == .learn {
@@ -110,7 +143,7 @@ struct ConsoleView: View {
             } else if tab == .record {
                 RecordView(recording: recording, hub: hub, bridge: bridge, session: session, prompter: prompter)
             } else if tab == .deck {
-                DeckView(hub: hub, splitter: splitter)
+                DeckView(hub: hub, splitter: splitter, onOpenSettings: { self.showSettings = true })
             } else {
                 hardware
             }
@@ -122,31 +155,62 @@ struct ConsoleView: View {
             Card {
                 PadDeckView(bridge: bridge)
             }
-            .frame(width: 404)
+            .frame(width: 410)
 
             VStack(spacing: 12) {
                 Card {
                     KeyboardSettingsView(bridge: bridge)
                 }
                 Card {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Ports for Ableton Live")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundColor(Theme.ink)
-                        PortRow(name: midi.config.keysPortName, use: "turn on Track")
-                        PortRow(name: midi.config.controlPortName, use: "turn on Remote")
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("STUDIO RIG OVERVIEW")
+                                .font(.system(size: 10.5, weight: .bold))
+                                .tracking(1.1)
+                                .foregroundColor(Theme.accentGold)
+                            Spacer()
+                            Button(action: { self.showSettings = true }) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "gearshape")
+                                    Text("Ports & MIDI monitor")
+                                }
+                            }
+                        }
+                        rigRow(icon: "pianokeys", title: "Yamaha P-125",
+                               detail: midi.pianoName ?? "Connect USB TO HOST to play & light keys",
+                               connected: midi.pianoName != nil)
+                        rigRow(icon: "square.grid.2x2.fill", title: "Maschine Mikro MK3",
+                               detail: midi.padsName ?? "Switch to MIDI mode (Shift + Project) to drive scenes & drums",
+                               connected: midi.padsName != nil)
+                        rigRow(icon: "slider.vertical.3", title: "Yamaha MG10XU Mixer",
+                               detail: "Vocals & acoustic guitar via mic · Output: \(hub.resolvedOutputName)",
+                               connected: true)
+                        Spacer(minLength: 0)
                     }
-                }
-                Card {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("MIDI monitor")
-                            .font(.system(size: 13.5, weight: .bold))
-                            .foregroundColor(Theme.ink)
-                        MonitorList(events: midi.events)
-                    }
-                    .frame(maxHeight: .infinity, alignment: .top)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
                 }
             }
+        }
+    }
+
+    private func rigRow(icon: String, title: String, detail: String, connected: Bool) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 14))
+                .foregroundColor(connected ? Theme.accentGold : Theme.faint)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surfaceWell))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                Text(detail)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Theme.dim)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
         }
     }
 }
@@ -256,25 +320,6 @@ private struct StatusChip: View {
     }
 }
 
-private struct PortRow: View {
-    let name: String
-    let use: String
-
-    var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "arrow.right.circle.fill")
-                .font(.system(size: 12))
-                .foregroundColor(Theme.accentGold)
-            Text(name)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundColor(Theme.ink)
-            Text(use)
-                .font(.system(size: 11.5))
-                .foregroundColor(Theme.dim)
-        }
-    }
-}
-
 /// Split point, octave shifts and the song's key.
 private struct KeyboardSettingsView: View {
     @ObservedObject var bridge: BridgeController
@@ -369,40 +414,5 @@ private struct KeyboardSettingsView: View {
                 self.bridge.setSplit(split)
             }
         )
-    }
-}
-
-private struct MonitorList: View {
-    let events: [MIDIMonitorEvent]
-
-    var body: some View {
-        if events.isEmpty {
-            Text("Play a key or hit a pad. Messages show up here.")
-                .font(.system(size: 12))
-                .foregroundColor(Theme.faint)
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        ForEach(events) { event in
-                            HStack(spacing: 8) {
-                                Text(event.role == .piano ? "KEYS" : "PADS")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(event.role == .piano ? Theme.yamahaBlue : Theme.accentGold)
-                                    .frame(width: 36, alignment: .leading)
-                                Text(event.text)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(Theme.ink)
-                            }
-                            .id(event.id)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onChange(of: events.last?.id) { last in
-                    if let last = last { proxy.scrollTo(last, anchor: .bottom) }
-                }
-            }
-        }
     }
 }
