@@ -34,6 +34,13 @@ public struct VibeBlueprint: Codable, Equatable {
     public var chords: [Chord]
     public var sections: [Section]
     public var musicPrompt: String
+    /// The model's description of how songs like the reference are written. Optional so that
+    /// songs saved by earlier builds still open.
+    public var styleNotes: String?
+    /// "Title by Artist (genre, year)" of the style reference, kept for later rewrites.
+    public var reference: String?
+    /// What the user said the song should be about.
+    public var theme: String?
 
     public init(title: String, bpm: Int, key: MusicalKey, groove: String, chords: [Chord], sections: [Section], musicPrompt: String) {
         self.title = title
@@ -80,7 +87,7 @@ public struct VibeBlueprint: Codable, Equatable {
             throw ServiceError("The AI's answer had no chords or lyrics in it. Try again, or choose a different model.", retryable: true)
         }
 
-        return VibeBlueprint(
+        var blueprint = VibeBlueprint(
             title: text(json["title"]) ?? "Untitled",
             bpm: min(max(Int((number(json["bpm"]) ?? 100).rounded()), 40), 240),
             key: MusicalKey(root: root(text(json["keyRoot"]) ?? "C"), scale: scale(text(json["scale"]) ?? "major")),
@@ -89,6 +96,24 @@ public struct VibeBlueprint: Codable, Equatable {
             sections: sections,
             musicPrompt: text(json["musicPrompt"]) ?? ""
         )
+        blueprint.styleNotes = text(json["styleNotes"])
+        return blueprint
+    }
+
+    /// Reads a lyrics-only answer: `{"sections": [...]}`.
+    public static func parseLyrics(reply: String) throws -> String {
+        guard let start = reply.firstIndex(of: "{"), let end = reply.lastIndex(of: "}"), start < end,
+              let json = (try? JSONSerialization.jsonObject(with: Data(reply[start...end].utf8))) as? [String: Any] else {
+            throw ServiceError("The AI's lyrics were not in the expected format. Try again, or choose a different model.", retryable: true)
+        }
+        let sections: [Section] = (json["sections"] as? [[String: Any]] ?? []).compactMap { item in
+            let lines = (item["lines"] as? [Any] ?? []).compactMap { text($0) }
+            return lines.isEmpty ? nil : Section(name: text(item["name"]) ?? "Verse", lines: lines)
+        }
+        guard sections.reduce(0, { $0 + $1.lines.count }) >= 4 else {
+            throw ServiceError("The AI sent back too few lines. Try again, or choose a different model.", retryable: true)
+        }
+        return VibeBlueprint(title: "", bpm: 100, key: MusicalKey(), groove: "", chords: [], sections: sections, musicPrompt: "").lyricsText
     }
 
     private static func number(_ value: Any?) -> Double? {
@@ -127,6 +152,26 @@ public struct VibeBlueprint: Codable, Equatable {
 
 /// Lyrics split into sections for the teleprompter.
 public struct LyricSheet: Equatable {
+    private static func isLabel(_ line: String) -> Bool {
+        return line.hasPrefix("[") && line.hasSuffix("]") && line.count > 2
+    }
+
+    /// The text with lyric line number `id` (as numbered by `lines`) replaced.
+    public static func replacing(line id: Int, with replacement: String, in text: String) -> String {
+        var rows = text.components(separatedBy: "\n")
+        var count = 0
+        for index in rows.indices {
+            let trimmed = rows[index].trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || isLabel(trimmed) { continue }
+            if count == id {
+                rows[index] = replacement
+                break
+            }
+            count += 1
+        }
+        return rows.joined(separator: "\n")
+    }
+
     public struct Line: Identifiable, Equatable {
         public let id: Int
         public let text: String
@@ -152,7 +197,7 @@ public struct LyricSheet: Equatable {
         for raw in text.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)
             if line.isEmpty { continue }
-            if line.hasPrefix("[") && line.hasSuffix("]") && line.count > 2 {
+            if LyricSheet.isLabel(line) {
                 names.append(String(line.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces))
                 firsts.append(nil)
                 continue

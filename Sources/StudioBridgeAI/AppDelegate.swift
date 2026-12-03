@@ -9,7 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let session: SongSession
     private let prompter: Teleprompter
     private let chords: ChordPlayer
+    private let splitter: SplitterSession
     private var lyricsLink: AnyCancellable?
+    private var clockLink: AnyCancellable?
     private var statusItem: NSStatusItem?
     private var window: NSWindow?
     private var showHideItem: NSMenuItem?
@@ -24,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         session = SongSession(settings: config.song)
         prompter = Teleprompter(beatsPerLine: config.song.beatsPerLine)
         chords = ChordPlayer(midi: bridge.midi)
+        splitter = SplitterSession(settings: config.splitter)
         super.init()
     }
 
@@ -36,9 +39,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bridge.link(session: session, teleprompter: prompter, hub: hub)
         // One-way: the teleprompter shows whatever the lyrics currently are.
         lyricsLink = session.$lyrics.sink { [weak self] text in
-            self?.prompter.setText(text)
+            guard let self = self else { return }
+            self.prompter.setText(text)
+            if let saved = self.session.storedTimings(for: self.prompter.sheet.lines.map { $0.text }) {
+                self.prompter.setTimings(saved)
+            }
+        }
+        // With audio in the deck, the words follow the music: rewind the song and they rewind too.
+        clockLink = hub.clock.$position.sink { [weak self] position in
+            guard let self = self, self.hub.duration > 0 else { return }
+            self.prompter.follow(position: position)
         }
         session.restore()
+        bridge.link(splitter: splitter, hub: hub, teleprompter: prompter)
+        splitter.importSetup(from: AppConfig.defaultURL.deletingLastPathComponent().appendingPathComponent("splitter-setup.json"))
         bridge.start()
         showConsole()
     }
@@ -92,18 +106,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildWindow() {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: 680),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: 980, height: 720),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         window.title = "StudioBridge AI"
+        // A dark, edge-to-edge surface: the content draws under a transparent title bar.
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
+        window.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.05, blue: 0.09, alpha: 1)
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 820, height: 640)
-        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords))
+        window.minSize = NSSize(width: 900, height: 660)
+        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter))
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("StudioBridgeConsole2")
+        window.setFrameAutosaveName("StudioBridgeConsole3")
         self.window = window
         applyWindowLevel()
     }

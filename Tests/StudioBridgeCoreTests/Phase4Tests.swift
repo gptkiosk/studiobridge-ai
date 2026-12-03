@@ -329,6 +329,76 @@ final class TeleprompterTests: XCTestCase {
         XCTAssertEqual(prompter.currentLine, 2)
     }
 
+    func testLinesFollowTheMusicEvenlyUntilTimingsAreTappedIn() {
+        let prompter = Teleprompter(beatsPerLine: 4)
+        prompter.tempo = { 120 }                        // 4 beats = 2 seconds a line
+        prompter.setText("[Verse]\na\nb\nc")
+
+        prompter.setStartOffset(10)
+        prompter.follow(position: 3)
+        XCTAssertNil(prompter.currentLine)              // the singing has not started
+        prompter.follow(position: 10.5)
+        XCTAssertEqual(prompter.currentLine, 0)
+        prompter.follow(position: 14.1)
+        XCTAssertEqual(prompter.currentLine, 2)
+        prompter.follow(position: 999)
+        XCTAssertEqual(prompter.currentLine, 2)         // stays on the last line
+        prompter.follow(position: 11)                   // rewinding the song rewinds the words
+        XCTAssertEqual(prompter.currentLine, 0)
+        XCTAssertEqual(prompter.startTime(ofLine: 2), 14)
+
+        // Tap in real timings while the song plays.
+        var saved: ([String], [Double])?
+        prompter.onTimingsChanged = { saved = ($0, $1) }
+        prompter.beginTapping()
+        XCTAssertNil(prompter.currentLine)
+        prompter.follow(position: 50)                   // ignored while tapping
+        XCTAssertNil(prompter.currentLine)
+        prompter.tap(at: 12.0)
+        prompter.tap(at: 20.5)
+        XCTAssertTrue(prompter.isTapping)
+        XCTAssertEqual(prompter.tappedCount, 2)
+        prompter.tap(at: 31.0)
+        XCTAssertFalse(prompter.isTapping)
+        XCTAssertTrue(prompter.hasTimings)
+        XCTAssertEqual(saved?.0, ["a", "b", "c"])
+        XCTAssertEqual(saved?.1, [12.0, 20.5, 31.0])
+
+        prompter.follow(position: 5)
+        XCTAssertNil(prompter.currentLine)
+        prompter.follow(position: 20.4)                 // lit a moment before it is sung
+        XCTAssertEqual(prompter.currentLine, 1)
+        prompter.follow(position: 25)
+        XCTAssertEqual(prompter.currentLine, 1)
+        XCTAssertEqual(prompter.startTime(ofLine: 2), 31.0)
+
+        // Changing the words drops the timings; a cosmetic re-set of the same text keeps them.
+        prompter.setText("[Verse 1]\na\nb\nc")
+        XCTAssertTrue(prompter.hasTimings)
+        prompter.setText("[Verse 1]\na\nb\nchanged")
+        XCTAssertFalse(prompter.hasTimings)
+        prompter.setTimings([3, 2, 1])                  // out of order: refused
+        XCTAssertFalse(prompter.hasTimings)
+    }
+
+    func testTimingsAreSavedWithTheSongAndOnlyForMatchingLines() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let blueprint = VibeBlueprint(title: "Timed", bpm: 100, key: MusicalKey(), groove: "", chords: [],
+                                      sections: [.init(name: "Verse", lines: ["a", "b"])], musicPrompt: "")
+        let folder = try ProjectStore.save(blueprint, lyrics: blueprint.lyricsText, root: root)
+        var settings = SongSettings()
+        settings.lastProject = folder.path
+        let session = SongSession(settings: settings, client: FakeClient(), secrets: MemorySecretStore(), root: root)
+        session.restore()
+        XCTAssertNil(session.storedTimings(for: ["a", "b"]))
+        session.storeTimings([1.5, 4], for: ["a", "b"])
+        XCTAssertEqual(session.storedTimings(for: ["a", "b"]), [1.5, 4])
+        XCTAssertNil(session.storedTimings(for: ["a", "different"]))
+        session.storeTimings([], for: ["a", "b"])
+        XCTAssertNil(session.storedTimings(for: ["a", "b"]))
+    }
+
     func testPad4AndScreenStayInStep() {
         let bridge = BridgeController(config: .default, configURL: nil)
         let hub = AudioHub(settings: DeckSettings())

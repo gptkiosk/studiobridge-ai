@@ -17,6 +17,14 @@ public final class MicLevels: ObservableObject {
     @Published public fileprivate(set) var clipRight = false
 }
 
+/// One instrument inside a deck row, playable and mutable on its own.
+public struct StemLayer: Identifiable, Equatable {
+    public let id: Int
+    public let name: String
+    public let url: URL
+    public var muted: Bool
+}
+
 /// The karaoke deck: three audio stems and a metronome that start on the same sample, a key
 /// shifter, and a level meter for the mixer's inputs.
 ///
@@ -32,6 +40,9 @@ public final class AudioHub: ObservableObject {
     @Published public private(set) var stems: [StemState]
     /// The file loaded in each of the three audio slots.
     @Published public private(set) var files: [URL?] = [nil, nil, nil]
+    /// Separate instruments inside each audio row, when a song has been split that finely. A row
+    /// with layers plays them in place of its single mixed file, so each can be switched off.
+    @Published public private(set) var layers: [[StemLayer]] = [[], [], []]
     @Published public private(set) var mode: KaraokeMode = .full
     @Published public private(set) var pitch: Int
     @Published public private(set) var bpm: Int
@@ -69,6 +80,8 @@ public final class AudioHub: ObservableObject {
     ))
     private let clickFormat = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
     private var audioFiles: [AVAudioFile?] = [nil, nil, nil]
+    private var layerPlayers: [[AVAudioPlayerNode]] = [[], [], []]
+    private var layerFiles: [[AVAudioFile]] = [[], [], []]
     private var graphBuilt = false
 
     private var startHostTime: UInt64 = 0     // when position `startPosition` is (or was) heard
@@ -153,6 +166,7 @@ public final class AudioHub: ObservableObject {
                 return
             }
             pause()
+            removeLayers(slot)
             audioFiles[slot] = file
             files[slot] = url
             if graphBuilt { connect(slot) }
@@ -169,10 +183,51 @@ public final class AudioHub: ObservableObject {
     public func clear(slot: Int) {
         guard slot >= 0 && slot < AudioHub.audioSlots, files[slot] != nil else { return }
         pause()
+        removeLayers(slot)
         audioFiles[slot] = nil
         files[slot] = nil
         updateDuration()
         settingsChanged()
+    }
+
+    // MARK: Instrument layers
+
+    /// Gives a row its separate instruments. Call after loading the row's mixed file; files that
+    /// cannot be opened are left out, and with none the row simply keeps playing its mix.
+    public func setLayers(_ urls: [URL], slot: Int) {
+        guard slot >= 0 && slot < AudioHub.audioSlots else { return }
+        pause()
+        removeLayers(slot)
+        var made: [StemLayer] = []
+        for url in urls {
+            guard let file = try? AVAudioFile(forReading: url), file.length > 0 else { continue }
+            let player = AVAudioPlayerNode()
+            if graphBuilt {
+                engine.attach(player)
+                engine.connect(player, to: stemMix, format: file.processingFormat)
+            }
+            layerPlayers[slot].append(player)
+            layerFiles[slot].append(file)
+            made.append(StemLayer(id: made.count, name: url.deletingPathExtension().lastPathComponent, url: url, muted: false))
+        }
+        layers[slot] = made
+        applyGains()
+    }
+
+    public func setLayerMuted(_ muted: Bool, slot: Int, layer: Int) {
+        guard layers.indices.contains(slot), layers[slot].indices.contains(layer) else { return }
+        layers[slot][layer].muted = muted
+        applyGains()
+    }
+
+    private func removeLayers(_ slot: Int) {
+        for player in layerPlayers[slot] {
+            player.stop()
+            if graphBuilt { engine.detach(player) }
+        }
+        layerPlayers[slot] = []
+        layerFiles[slot] = []
+        if !layers[slot].isEmpty { layers[slot] = [] }
     }
 
     private func updateDuration() {
@@ -230,7 +285,7 @@ public final class AudioHub: ObservableObject {
         guard clamped != bpm else { return }
         bpm = clamped
         settingsChanged()
-        if isPlaying { restart() }
+        if isPlaying { replay() }
     }
 
     public func setCountIn(_ value: Bool) {
@@ -242,6 +297,11 @@ public final class AudioHub: ObservableObject {
         let gains = DeckMath.gains(stems: stems, mode: mode)
         for (index, player) in players.enumerated() {
             player.volume = gains[index]
+        }
+        for slot in 0..<AudioHub.audioSlots {
+            for (index, player) in layerPlayers[slot].enumerated() {
+                player.volume = layers[slot][index].muted ? 0 : gains[slot]
+            }
         }
         if clock.countingIn {
             // The count-in is heard even when the metronome is switched off for the song itself.
@@ -271,7 +331,13 @@ public final class AudioHub: ObservableObject {
         engine.connect(master, to: limiter, format: nil)
         engine.connect(limiter, to: engine.mainMixerNode, format: nil)
         graphBuilt = true
-        for slot in 0..<AudioHub.audioSlots { connect(slot) }
+        for slot in 0..<AudioHub.audioSlots {
+            connect(slot)
+            for (index, player) in layerPlayers[slot].enumerated() {
+                engine.attach(player)
+                engine.connect(player, to: stemMix, format: layerFiles[slot][index].processingFormat)
+            }
+        }
         applyPitch()
         applyGains()
     }
@@ -340,12 +406,16 @@ public final class AudioHub: ObservableObject {
         let stemsStart = firstSound + AVAudioTime.hostTime(forSeconds: countInLength)
 
         for slot in 0..<AudioHub.audioSlots {
-            guard let file = audioFiles[slot] else { continue }
-            let startFrame = AVAudioFramePosition(position * file.processingFormat.sampleRate)
-            let remaining = file.length - startFrame
-            guard remaining > 0 else { continue }
-            players[slot].scheduleSegment(file, startingFrame: startFrame, frameCount: AVAudioFrameCount(remaining), at: nil, completionHandler: nil)
-            players[slot].play(at: AVAudioTime(hostTime: stemsStart))
+            // A row with separate instruments plays those; otherwise its single mixed file.
+            var sources: [(AVAudioPlayerNode, AVAudioFile)] = Array(zip(layerPlayers[slot], layerFiles[slot]))
+            if sources.isEmpty, let file = audioFiles[slot] { sources = [(players[slot], file)] }
+            for (player, file) in sources {
+                let startFrame = AVAudioFramePosition(position * file.processingFormat.sampleRate)
+                let remaining = file.length - startFrame
+                guard remaining > 0 else { continue }
+                player.scheduleSegment(file, startingFrame: startFrame, frameCount: AVAudioFrameCount(remaining), at: nil, completionHandler: nil)
+                player.play(at: AVAudioTime(hostTime: stemsStart))
+            }
         }
         scheduleClicks(from: position, withCountIn: countInLength > 0)
         players[AudioHub.metronomeSlot].play(at: AVAudioTime(hostTime: firstSound))
@@ -372,6 +442,18 @@ public final class AudioHub: ObservableObject {
         clock.position = 0
     }
 
+    /// Jumps back or forward by a number of seconds.
+    public func skip(by seconds: Double) {
+        seek(to: (isPlaying ? max(0, currentPosition()) : clock.position) + seconds)
+    }
+
+    /// Goes back to the beginning and plays.
+    public func restart(playing: Bool = true) {
+        haltPlayers()
+        clock.position = 0
+        if playing { play() }
+    }
+
     public func seek(to seconds: Double) {
         let target = max(0, duration > 0 ? min(seconds, duration) : seconds)
         let wasPlaying = isPlaying
@@ -380,7 +462,7 @@ public final class AudioHub: ObservableObject {
         if wasPlaying { play() }
     }
 
-    private func restart() {
+    private func replay() {
         let position = max(0, currentPosition())
         haltPlayers()
         clock.position = position
@@ -390,6 +472,7 @@ public final class AudioHub: ObservableObject {
     private func haltPlayers() {
         if graphBuilt {
             for player in players { player.stop() }
+            for player in layerPlayers.joined() { player.stop() }
         }
         clockTimer?.invalidate()
         clockTimer = nil

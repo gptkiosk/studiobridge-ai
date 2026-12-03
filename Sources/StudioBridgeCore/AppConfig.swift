@@ -31,6 +31,8 @@ public struct AppConfig: Codable, Equatable {
     public var deck = DeckSettings()
     /// Songwriting settings. API keys are never stored here; they live in the Keychain.
     public var song = SongSettings()
+    /// The stem splitter service. Its secret is in the Keychain, not here.
+    public var splitter = SplitterSettings()
 
     public static let `default` = AppConfig()
 
@@ -51,6 +53,7 @@ public struct AppConfig: Codable, Equatable {
         mixerNameMatches = try values.decodeIfPresent([String].self, forKey: .mixerNameMatches) ?? fallback.mixerNameMatches
         deck = try values.decodeIfPresent(DeckSettings.self, forKey: .deck) ?? fallback.deck
         song = try values.decodeIfPresent(SongSettings.self, forKey: .song) ?? fallback.song
+        splitter = try values.decodeIfPresent(SplitterSettings.self, forKey: .splitter) ?? fallback.splitter
         // A hand-edited list of the wrong length would leave pads without a note or an action.
         if padNotes.count != PadMapper.padCount { padNotes = fallback.padNotes }
         if padActions.count != PadMapper.padCount { padActions = fallback.padActions }

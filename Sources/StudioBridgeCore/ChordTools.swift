@@ -64,6 +64,13 @@ public final class ChordPlayer: ObservableObject {
         self.midi = midi
     }
 
+    /// Plays a single-note melody, one note per half beat. Uses the piano when it is connected
+    /// and Live otherwise.
+    public func play(melody notes: [UInt8], bpm: Int) {
+        let steps = notes.map { VibeBlueprint.Chord(symbol: "", notes: [$0], beats: 0.5) }
+        play(steps, bpm: bpm, target: midi.pianoName == nil ? .live : .piano)
+    }
+
     /// Returns false if the piano was asked for but is not connected.
     @discardableResult
     public func play(_ chords: [VibeBlueprint.Chord], bpm: Int, target: Target, channel: UInt8 = 1) -> Bool {
@@ -144,6 +151,17 @@ public enum ProjectStore {
         try MIDIFileWriter.data(chords: blueprint.chords, bpm: blueprint.bpm).write(to: chordsFile(in: folder), options: .atomic)
         try saveLyrics(lyrics, in: folder)
         return folder
+    }
+
+    public static func saveGuide(_ guide: SingingGuide, in folder: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(guide).write(to: folder.appendingPathComponent("Singing guide.json"), options: .atomic)
+    }
+
+    public static func loadGuide(in folder: URL) -> SingingGuide? {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("Singing guide.json")) else { return nil }
+        return try? JSONDecoder().decode(SingingGuide.self, from: data)
     }
 
     public static func saveLyrics(_ lyrics: String, in folder: URL) throws {

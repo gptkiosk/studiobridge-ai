@@ -21,6 +21,9 @@ public final class BridgeController: ObservableObject {
     /// While learning: the 0-based index of the pad waiting to be pressed.
     @Published public private(set) var learningPad: Int?
 
+    /// Called when a freshly generated song should go straight to the stem splitter.
+    public var onSplitRequested: ((URL) -> Void)?
+
     /// Called after a pad (hardware or on screen) has toggled the lyrics scroll.
     public var onLyricsScrollToggled: ((Bool) -> Void)?
 
@@ -98,6 +101,47 @@ public final class BridgeController: ObservableObject {
         save()
     }
 
+    /// Connects the stem splitter: finished parts fill the deck's three rows.
+    /// - Parameter teleprompter: when given, lyrics are timed to the vocal automatically after a
+    ///   split, unless they already have timings.
+    public func link(splitter: SplitterSession, hub: AudioHub, teleprompter: Teleprompter? = nil) {
+        splitter.onTimings = { [weak teleprompter, weak hub] times in
+            guard let teleprompter = teleprompter else { return }
+            teleprompter.applyTimings(times)
+            if let hub = hub { teleprompter.follow(position: hub.clock.position) }
+        }
+        onSplitRequested = { [weak splitter] file in
+            splitter?.split(file)
+        }
+        splitter.onStems = { [weak hub, weak splitter, weak teleprompter] files in
+            guard let hub = hub else { return }
+            defer {
+                // The vocal is now on its own, which is what the timing service needs.
+                if let teleprompter = teleprompter, !teleprompter.sheet.lines.isEmpty, !teleprompter.hasTimings,
+                   files.count >= AudioHub.audioSlots {
+                    splitter?.timeLyrics(vocals: files[StemKind.vocals.rawValue], lines: teleprompter.sheet.lines.map { $0.text })
+                }
+            }
+            for (slot, file) in files.prefix(AudioHub.audioSlots).enumerated() {
+                hub.load(file, into: slot)
+            }
+            // With every instrument saved, the rows get them as switchable layers.
+            let parts = splitter?.parts ?? []
+            func pick(_ names: [String]) -> [URL] {
+                return names.compactMap { name in parts.first { $0.deletingPathExtension().lastPathComponent.lowercased() == name } }
+            }
+            if !parts.isEmpty {
+                hub.setLayers(pick(["other", "guitar", "piano"]), slot: StemKind.backing.rawValue)
+                hub.setLayers(pick(["drums", "bass"]), slot: StemKind.rhythm.rawValue)
+            }
+        }
+        splitter.onSettingsChanged = { [weak self] settings in
+            guard let self = self, settings != self.config.splitter else { return }
+            self.config.splitter = settings
+            self.save()
+        }
+    }
+
     /// Lets the teleprompter keep pad 4's light in step.
     public func setLyricsScrolling(_ on: Bool) {
         if lyricsScrolling != on { lyricsScrolling = on }
@@ -110,6 +154,10 @@ public final class BridgeController: ObservableObject {
             hub?.setBPM(blueprint.bpm)
             self?.setKey(blueprint.key)
         }
+        session.onAudioGenerated = { [weak self, weak hub] file, _, thenSplit in
+            hub?.load(file, into: StemKind.backing.rawValue)
+            if thenSplit { self?.onSplitRequested?(file) }
+        }
         session.onSettingsChanged = { [weak self] settings in
             guard let self = self else { return }
             var song = settings
@@ -119,6 +167,9 @@ public final class BridgeController: ObservableObject {
         teleprompter.tempo = { [weak hub] in hub?.bpm ?? 100 }
         teleprompter.onScrollingChanged = { [weak self] on in
             self?.setLyricsScrolling(on)
+        }
+        teleprompter.onTimingsChanged = { [weak session] lines, times in
+            session?.storeTimings(times, for: lines)
         }
         teleprompter.onBeatsPerLineChanged = { [weak self] beats in
             guard let self = self else { return }

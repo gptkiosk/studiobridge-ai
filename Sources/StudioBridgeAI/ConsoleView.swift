@@ -11,35 +11,36 @@ struct ConsoleView: View {
     let session: SongSession
     let prompter: Teleprompter
     let chords: ChordPlayer
-    @State private var tab = ConsoleTab.song
+    let splitter: SplitterSession
+    @State private var tab: ConsoleTab
 
     enum ConsoleTab: Hashable {
         case song, lyrics, deck, hardware
     }
 
-    init(bridge: BridgeController, hub: AudioHub, session: SongSession, prompter: Teleprompter, chords: ChordPlayer) {
+    init(bridge: BridgeController, hub: AudioHub, session: SongSession, prompter: Teleprompter, chords: ChordPlayer,
+         splitter: SplitterSession, initialTab: ConsoleTab = .song) {
+        _tab = State(initialValue: initialTab)
         self.bridge = bridge
         self.midi = bridge.midi
         self.hub = hub
         self.session = session
         self.prompter = prompter
         self.chords = chords
+        self.splitter = splitter
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
-                Text("StudioBridge AI")
-                    .font(.system(size: 20, weight: .bold))
-                Picker("", selection: $tab) {
-                    Text("Song").tag(ConsoleTab.song)
-                    Text("Lyrics").tag(ConsoleTab.lyrics)
-                    Text("Karaoke").tag(ConsoleTab.deck)
-                    Text("Hardware").tag(ConsoleTab.hardware)
+            HStack(spacing: 16) {
+                HStack(spacing: 8) {
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 24))
+                        .foregroundColor(Theme.accent)
+                    Text("StudioBridge")
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
                 }
-                .pickerStyle(SegmentedPickerStyle())
-                .labelsHidden()
-                .frame(width: 360)
+                TabBar(selection: $tab)
                 Spacer()
                 StatusChip(label: "Piano", connected: midi.pianoName != nil,
                            hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
@@ -56,12 +57,13 @@ struct ConsoleView: View {
             content
                 .frame(maxHeight: .infinity, alignment: .top)
 
-            if tab != .lyrics {
+            // The keyboard guide matters while playing; the writing tabs need the room instead.
+            if tab == .deck || tab == .hardware {
                 Card {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Keyboard").font(.headline)
-                            Text(bridge.config.key.title + " scale notes are lit")
+                            Text("dots mark the notes of " + bridge.config.key.title)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -75,18 +77,24 @@ struct ConsoleView: View {
                 }
             }
         }
-        .padding(16)
-        .frame(minWidth: 820, minHeight: 640)
+        .padding(.horizontal, 18)
+        .padding(.bottom, 16)
+        .padding(.top, 6)                       // the title bar area above is part of the backdrop
+        .frame(minWidth: 900, minHeight: 660)
+        .background(Theme.background.edgesIgnoringSafeArea(.all))
+        .buttonStyle(SoftButtonStyle())
+        .accentColor(Theme.accent)
+        .foregroundColor(.white)
     }
 
     private var content: some View {
         Group {
             if tab == .song {
-                SongView(session: session, chords: chords)
+                SongView(session: session, chords: chords, splitter: splitter)
             } else if tab == .lyrics {
-                LyricsView(session: session, prompter: prompter, hub: hub)
+                LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter)
             } else if tab == .deck {
-                DeckView(hub: hub)
+                DeckView(hub: hub, splitter: splitter)
             } else {
                 hardware
             }
@@ -134,14 +142,57 @@ struct Card<Content: View>: View {
         content
             .padding(12)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+            .padding(2)
             .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(Color(NSColor.controlBackgroundColor))
+                RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                    .fill(Theme.surface)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(Color(NSColor.separatorColor), lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                    .stroke(Theme.stroke, lineWidth: 1)
             )
+    }
+}
+
+/// The four screens, as pills with icons.
+private struct TabBar: View {
+    @Binding var selection: ConsoleView.ConsoleTab
+
+    private static let tabs: [(ConsoleView.ConsoleTab, String, String)] = [
+        (.song, "Create", "sparkles"),
+        (.lyrics, "Practice", "music.mic"),
+        (.deck, "Mix", "slider.horizontal.3"),
+        (.hardware, "Hardware", "pianokeys"),
+    ]
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(TabBar.tabs, id: \.0) { tab, title, symbol in
+                Button(action: { self.selection = tab }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+                        Text(title).font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundColor(self.selection == tab ? .white : Theme.dim)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .background(
+                        Group {
+                            if self.selection == tab {
+                                Capsule().fill(Theme.accentGradient)
+                            } else {
+                                Capsule().fill(Color.clear)
+                            }
+                        }
+                    )
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(Theme.surface))
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
     }
 }
 
@@ -153,13 +204,14 @@ private struct StatusChip: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(connected ? Color.green : Color.gray)
+                .fill(connected ? Theme.good : Theme.faint)
                 .frame(width: 8, height: 8)
-            Text(label).font(.system(size: 12, weight: .medium))
+            Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(connected ? .white : Theme.dim)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(Capsule().fill(Color.gray.opacity(0.18)))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Theme.surface))
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
         .help(connected ? "\(label): connected" : hint)
     }
 }

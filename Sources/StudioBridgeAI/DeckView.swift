@@ -6,38 +6,19 @@ import UniformTypeIdentifiers
 /// The karaoke deck: transport, vocal mode, key shift, the four slots, and the mic meter.
 struct DeckView: View {
     @ObservedObject var hub: AudioHub
+    @ObservedObject var splitter: SplitterSession
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Card {
-                VStack(alignment: .leading, spacing: 10) {
-                    TransportRow(hub: hub, clock: hub.clock)
-                    HStack(spacing: 16) {
-                        Picker("", selection: Binding(get: { self.hub.mode }, set: { self.hub.setMode($0) })) {
-                            ForEach(KaraokeMode.allCases, id: \.self) { mode in
-                                Text(mode.title).tag(mode)
-                            }
-                        }
-                        .pickerStyle(SegmentedPickerStyle())
-                        .labelsHidden()
-                        .frame(width: 280)
-                        Text(hub.mode.detail)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Stepper(value: Binding(get: { self.hub.pitch }, set: { self.hub.setPitch($0) }), in: -6...6) {
-                            Text("Key \(pitchText)")
-                        }
-                        .help("Shifts the song's key without changing its speed")
-                    }
-                }
-            }
+            PracticeTransport(hub: hub, clock: hub.clock)
 
             Card {
                 VStack(spacing: 8) {
                     ForEach(0..<AudioHub.audioSlots, id: \.self) { slot in
                         StemRow(hub: self.hub, slot: slot)
                     }
+                    Divider()
+                    SplitRow(hub: hub, splitter: splitter)
                     Divider()
                     MetronomeRow(hub: hub)
                 }
@@ -59,55 +40,6 @@ struct DeckView: View {
             Spacer(minLength: 0)
         }
     }
-
-    private var pitchText: String {
-        if hub.pitch == 0 { return "original" }
-        return (hub.pitch > 0 ? "+" : "") + "\(hub.pitch)"
-    }
-}
-
-private struct TransportRow: View {
-    @ObservedObject var hub: AudioHub
-    @ObservedObject var clock: PlaybackClock
-    /// The slider's value while it is being dragged.
-    @State private var scrub: Double?
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button(action: { self.hub.togglePlay() }) {
-                Image(systemName: hub.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 18))
-                    .frame(width: 34, height: 26)
-            }
-            .disabled(!hub.canPlay)
-            .help(hub.isPlaying ? "Pause" : "Play")
-            Button(action: { self.hub.stop() }) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 14))
-                    .frame(width: 26, height: 26)
-            }
-            .help("Stop and go back to the start")
-
-            Text(clock.countingIn ? "Count-in" : DeckMath.timeText(scrub ?? clock.position))
-                .font(.system(size: 13, design: .monospaced))
-                .frame(width: 62, alignment: .trailing)
-            Slider(
-                value: Binding(get: { self.scrub ?? self.clock.position }, set: { self.scrub = $0 }),
-                in: 0...max(hub.duration, 1),
-                onEditingChanged: { editing in
-                    if !editing, let target = self.scrub {
-                        self.hub.seek(to: target)
-                        self.scrub = nil
-                    }
-                }
-            )
-            .disabled(hub.duration == 0)
-            Text(DeckMath.timeText(hub.duration))
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundColor(.secondary)
-                .frame(width: 44, alignment: .leading)
-        }
-    }
 }
 
 private struct StemRow: View {
@@ -116,6 +48,13 @@ private struct StemRow: View {
     @State private var isTargeted = false
 
     var body: some View {
+        return VStack(spacing: 5) {
+            mainRow
+            if !hub.layers[slot].isEmpty { layerChips }
+        }
+    }
+
+    private var mainRow: some View {
         let state = hub.stems[slot]
         return HStack(spacing: 10) {
             Text(StemKind(rawValue: slot)?.title ?? "")
@@ -135,6 +74,29 @@ private struct StemRow: View {
         .frame(height: 34)
     }
 
+    /// The row's separate instruments, when the song was split that finely.
+    private var layerChips: some View {
+        HStack(spacing: 6) {
+            Text("").frame(width: 130)
+            ForEach(hub.layers[slot]) { layer in
+                Button(action: { self.hub.setLayerMuted(!layer.muted, slot: self.slot, layer: layer.id) }) {
+                    HStack(spacing: 4) {
+                        Image(systemName: layer.muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.system(size: 9))
+                        Text(layer.name).font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(layer.muted ? Theme.faint : .white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(layer.muted ? Color.white.opacity(0.05) : Theme.accent.opacity(0.45)))
+                }
+                .buttonStyle(PlainButtonStyle())
+                .help(layer.muted ? "Switch \(layer.name) back on" : "Switch \(layer.name) off")
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
     private var fileArea: some View {
         HStack(spacing: 6) {
             if let url = hub.files[slot] {
@@ -148,7 +110,7 @@ private struct StemRow: View {
                 .font(.system(size: 12))
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.22)))
+                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.30)))
                 .onDrag { NSItemProvider(object: url as NSURL) }
                 .help("Drag onto an Ableton Live track")
                 Spacer(minLength: 0)
@@ -190,6 +152,93 @@ private struct StemRow: View {
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
             hub.load(url, into: slot)
+        }
+    }
+}
+
+/// Sends the song in the Backing track row to the splitter and shows the result.
+private struct SplitRow: View {
+    @ObservedObject var hub: AudioHub
+    @ObservedObject var splitter: SplitterSession
+    @State private var address = ""
+    @State private var secret = ""
+    @State private var showSetup = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button(action: {
+                    if let file = self.hub.files[0] { self.splitter.split(file) }
+                }) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "scissors")
+                        Text("Split song into parts").font(.system(size: 13, weight: .semibold))
+                    }
+                }
+                .buttonStyle(PrimaryButtonStyle())
+                .disabled(hub.files[0] == nil || splitter.isWorking || !splitter.isConfigured)
+                .help("Splits the song in the Backing track row into backing, rhythm and vocals")
+                Toggle("Each instrument too", isOn: Binding(get: { self.splitter.everyInstrument }, set: { self.splitter.setEveryInstrument($0) }))
+                    .help("Adds separate drums, bass, guitar, piano and other files for editing in Ableton Live")
+                if splitter.isWorking {
+                    ProgressView().controlSize(.small)
+                    Button("Cancel") { self.splitter.cancel() }
+                }
+                statusText
+                Spacer(minLength: 0)
+                Button(action: {
+                    self.address = self.splitter.address
+                    self.secret = ""
+                    self.showSetup.toggle()
+                }) {
+                    Image(systemName: "gearshape")
+                }
+                .buttonStyle(PlainButtonStyle())
+                .foregroundColor(splitter.isConfigured ? .secondary : .orange)
+                .help("Splitter address and secret")
+            }
+            if showSetup || !splitter.isConfigured {
+                HStack(spacing: 8) {
+                    TextField("Splitter address, for example http://my-mac.local:8765", text: $address)
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                    SecureField(splitter.hasSecret ? "secret saved; type to replace" : "secret", text: $secret)
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                        .frame(width: 200)
+                    Button("Save") {
+                        self.splitter.configure(address: self.address, secret: self.secret)
+                        self.secret = ""
+                        self.showSetup = false
+                    }
+                }
+                .onAppear { self.address = self.splitter.address }
+            }
+            if !splitter.parts.isEmpty {
+                HStack(spacing: 6) {
+                    Text("Instruments").font(.caption).foregroundColor(.secondary)
+                    ForEach(splitter.parts, id: \.self) { url in
+                        HStack(spacing: 4) {
+                            Image(systemName: "waveform")
+                            Text(url.deletingPathExtension().lastPathComponent)
+                        }
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.22)))
+                        .onDrag { NSItemProvider(object: url as NSURL) }
+                        .help("Drag onto an Ableton Live track")
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private var statusText: some View {
+        switch splitter.status {
+        case .idle: return Text("")
+        case let .working(text): return Text(text).font(.caption).foregroundColor(.secondary)
+        case let .failed(text): return Text(text).font(.caption).foregroundColor(.red)
+        case let .done(text): return Text(text).font(.caption).foregroundColor(.green)
         }
     }
 }

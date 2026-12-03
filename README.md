@@ -15,8 +15,8 @@ live performance.
 | 1 | Menu bar app, console window, CoreMIDI engine | Implemented; pads verified on the Intel Mac, piano untested |
 | 2 | P-125 keyboard splitter, Mikro MK3 pad deck | Implemented; pads verified on the Intel Mac, piano untested |
 | 3 | 4-stem karaoke deck, pitch shift, MG10XU meter | Implemented; engine runs on the Intel Mac through the mixer, nobody has listened yet |
-| 4 | "Inspired By" lookup, blueprint, lyrics, teleprompter | Implemented; song search verified live, the AI call has never been made with a real key |
-| 5 | AI backing tracks, AI vocals, vocal remover | Not started; OpenRouter chosen, stem-split provider open |
+| 4 | "Inspired By" lookup, blueprint, lyrics, teleprompter | Implemented; search, sign-in and a real AI song idea confirmed on the Intel Mac |
+| 5 | AI backing tracks, AI vocals, stem splitter | Splitter working end to end from the development Mac; music generation never run against the real service |
 
 Checked on the MacBook Pro (MacBookPro11,2, i7-4770HQ) over SSH on 2026-12-02. It runs
 **macOS 14.8.3**, not Big Sur:
@@ -129,6 +129,96 @@ Not yet checked: any real OpenRouter request (no key has been entered), the qual
 free model returns, chord playback on the real piano and into Live, and dragging `Chords.mid`
 into Live. The lyric rewrite tools from the original plan (rewrite rhyme, change flow) are not
 built.
+
+### What Phase 5 does so far
+
+- **Make the music** (Song tab): three buttons that call OpenRouter's paid Lyria 3 models: a
+  short instrumental clip (`google/lyria-3-clip-preview`), a full instrumental and a full song
+  with AI vocals singing the current lyrics (`google/lyria-3-pro-preview`). Each press is
+  charged to the user's OpenRouter credit. The audio is saved in the song's folder and loaded
+  into the deck's backing-track slot.
+- OpenRouter's documentation does not state what audio format Lyria returns. The reader accepts
+  WAV, MP3, FLAC, Ogg and M4A by their first bytes and wraps anything else as 48 kHz stereo
+  WAV on a guess. Every attempt appends a key-free record to `Generation log.txt` in the song's
+  folder (status, sizes, first bytes) so a wrong guess can be corrected from a real response.
+- **Singing guide** (Lyrics tab): for the chosen voice range (low, medium, high) the text model
+  writes a short direction for every line, a guide melody in the song's key and overall advice.
+  The play button beside a line plays its melody on the piano, or into Live if the piano is
+  not connected. Saved as `Singing guide.json`.
+- **Stronger lyric writing:** the model first writes "style notes" on how songs like the
+  reference are written, then the song. The instructions ask for one concrete situation, sensory
+  detail instead of stock phrases, genre-appropriate vocabulary, a hook line carrying the title,
+  verses that advance the story and a steady rhyme scheme. An optional "about" field lets the
+  user give the subject. "Write new lyrics" on the Lyrics tab redoes all the words while
+  keeping the music, saving the old ones as `Lyrics (previous).txt`.
+- **Line rewriting:** right-click a teleprompter line to rewrite it, make it rhyme with the line
+  above, or simplify its words.
+
+Checked on 2026-12-02: 99 unit tests using stand-in responses. The singing guide was confirmed
+against a real model by the owner. **No music generation request has been sent to OpenRouter
+yet**, so the Lyria request shape and audio format are unconfirmed, and the reworked lyric
+prompt has not been judged on real output.
+
+- **Make my karaoke song** (Song tab): one button that generates the full song with AI vocals
+  and hands it straight to the splitter, so the deck ends up with backing, rhythm and a guide
+  vocal that line up exactly. Tested with stand-ins for both services; never run for real.
+- **Split song into parts** (Karaoke tab): sends the song in the Backing track row to a
+  splitter service on the home network and fills the three deck rows with backing, rhythm
+  (drums + bass) and vocals, so the vocal modes and pad 8 work on any song. "Also save each
+  instrument" keeps vocals, drums, bass, guitar, piano and other as separate files with
+  draggable badges for Ableton Live. Files go in a "<song> parts" folder beside the song, or
+  under `Projects/Splits` for songs from elsewhere.
+- **The splitter service** is `splitter/server.py`: Python standard library plus Demucs, run on
+  the Apple silicon Mac mini as a login service. This is the one part of the project that is
+  not Apple-frameworks-only and not cloud: the owner chose it over a paid service on
+  2026-12-02. Its address is stored in config.json and its shared secret in the Keychain. The
+  app's Info.plist allows plain HTTP to local-network hosts for this.
+
+Splitter checked on 2026-12-02: the service split the 38-second test song in about 15 seconds
+in both modes, and a split through the app's own client code (run on the development Mac)
+produced three deck files and six instrument files and loaded the deck. The MacBook Pro can
+reach the service and received its address and secret. **Not yet checked: pressing the button
+in the app on the MacBook Pro, real music (the test song is synthetic, so separation quality
+is unknown), and a full-length song.** The guitar and piano parts come from Demucs's six-stem
+model, whose piano separation is documented upstream as its weakest.
+
+Not built: conditioning music on a melody played on the P-125 (Lyria does not take audio
+input).
+
+Known from use: `openrouter/free` returned an empty answer for the owner on 2026-12-02; a
+Nemotron free model picked from the list worked.
+
+### Look, practice view and instrument layers (2026-12-02)
+
+- **Tabs are now Create, Practice, Mix and Hardware** (previously Song, Lyrics, Karaoke,
+  Hardware). Dark edge-to-edge window, accent-gradient primary buttons, pill tab bar.
+- **Practice:** a transport bar (start over, back and forward 10 seconds, play, scrub, vocal
+  level, key shift) above large lyrics. With a song in the deck the highlighted line follows the
+  playback position, so rewinding or restarting moves the words too; clicking a line or section
+  jumps the music there. By default lines are spread evenly from a "singing starts here" point.
+  "Time the lines to the song" plays the song while the user taps Space at the start of each
+  line; the result is saved as `Lyrics timing.json` and reused while the lines stay the same.
+- **Automatic lyric timing:** the splitter service also runs a speech model (Whisper "small")
+  on a vocal recording and returns each word with its time (`POST /align`, `splitter/align.py`).
+  The app lines those words up with the lyric lines (`LyricAligner`), tolerating misheard words,
+  ad-libs and repeated choruses, and refuses if under 40% of the lyric words are found. It runs
+  by itself after a split when the lyrics have no timings, and from "Time automatically" on the
+  Practice tab. Checked on the owner's real generated song on 2026-12-02: 78% of lyric words
+  matched and all 24 lines got plausible, steadily increasing times; the service took about 21
+  seconds for a three-minute vocal. Not yet checked by watching it against the music.
+- **Lyric writing** now asks for mood and imagery first: pictures for the senses, no narration
+  or explanation, feeling said sideways, images that recur. Verified only by prompt tests.
+- **Instrument layers:** when a split kept every instrument, the Backing track row gets Other,
+  Guitar and Piano switches and the rhythm row gets Drums and Bass. A row with layers plays
+  them in place of its mixed file. Layers are not restored after the app restarts.
+- **Hardware tab:** pads and keyboard are drawn after the real Maschine and P-125 (pale pads lit
+  from the centre, red felt line, dots for scale notes).
+
+The owner confirmed on 2026-12-02 that "Make my karaoke song" works end to end on the Intel Mac
+with real services: the Lyria song sounded good and the deck filled with the three parts.
+
+Checked: 111 unit tests and off-screen renders of all four tabs. Not yet seen on the Intel Mac:
+the new look, the practice view following real playback, tap timing, and layer switching by ear.
 
 Settings live in `~/Library/Application Support/StudioBridge AI/config.json`.
 

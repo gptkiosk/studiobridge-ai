@@ -62,22 +62,83 @@ public enum OpenRouter {
     }
 }
 
+extension OpenRouter {
+    /// Asks, reads the answer with `read`, and asks again (up to `retries` more times) when the
+    /// answer is empty or garbled. That is common with small free models and usually fine on a
+    /// second ask; the free router may also pick a different model.
+    public static func ask<Value>(model: String, system: String, user: String, apiKey: String, using client: HTTPClient,
+                                  retries: Int = 2, read: @escaping (String) throws -> Value,
+                                  completion: @escaping (Result<Value, Error>) -> Void) {
+        chat(model: model, system: system, user: user, apiKey: apiKey, using: client) { result in
+            let outcome = result.flatMap { reply in Result { try read(reply) } }
+            if case let .failure(error) = outcome, (error as? ServiceError)?.retryable == true, retries > 0 {
+                ask(model: model, system: system, user: user, apiKey: apiKey, using: client,
+                    retries: retries - 1, read: read, completion: completion)
+            } else {
+                completion(outcome)
+            }
+        }
+    }
+}
+
 /// Builds the "Inspired By" request and reads the answer.
 public enum Songwriter {
+    /// How the lyrics must be written. Shared by the first draft and by "write new lyrics".
+    static let lyricCraft = """
+    How to write the lyrics:
+    - Lead with feeling, not plot. Choose the one mood the song lives in (the user's subject, if \
+    given, is where that mood comes from) and make every line deepen it. The listener should feel \
+    it before they understand it.
+    - Write in pictures. Each line should put something in front of the listener's senses: light, \
+    colour, weather, texture, a sound, a smell, a small physical detail, a movement of the body. \
+    Prefer one striking image to a sentence of explanation.
+    - Do not narrate or explain. No "then", "because", "so I", no step-by-step account of events, no \
+    lines whose job is to make the story make sense. Leave gaps; let images sit next to each other \
+    and imply the rest. Fragments are welcome; lines need not be full sentences.
+    - Use metaphor and comparison freely, and let one or two images return and change through the \
+    song so it feels like one world.
+    - Say the feeling sideways. Never name it flatly ("I feel sad", "I miss you so much"); show what \
+    it does to the room, the body, the sky.
+    - Avoid worn-out images such as "heart on fire", "chasing dreams", "neon lights", "broken wings", \
+    "we will rise", "against the world" and "dancing in the rain". Find fresh ones.
+    - Use the vocabulary, attitude and level of slang that the reference's genre really uses.
+    - Build the chorus around one short, memorable hook line that contains the title and is sung at \
+    least twice. The chorus is the feeling at full strength, in the simplest words of the song.
+    - Shape the emotion, not the storyline: verses are close and quiet in detail, the pre-chorus \
+    lifts, the chorus opens wide, the bridge shows the feeling from a new angle.
+    - Make it sound good sung: open vowels on long notes, internal rhyme and repeated sounds, one \
+    rhyme scheme per section, and similar syllable counts in matching lines.
+    - Give these sections in order: Verse 1 (6 to 8 lines), Pre-Chorus (2 to 4), Chorus (4 to 6), \
+    Verse 2 (6 to 8), Bridge (4).
+    """
+
+    static let copyRules = """
+    Rules about the reference:
+    - It is a style reference only. Never quote, paraphrase or closely imitate its lyrics, its title or its melody.
+    - Do not copy its exact chord progression; write a different one with a similar feel.
+    - Do not name the reference song, its artist or any other real artist in the title, lyrics or musicPrompt.
+    """
+
     static let system = """
-    You are a songwriting partner for a beginner musician. You are given a reference song by title, \
-    artist and genre. Write a brand-new, original song starting point that shares only its general \
-    mood, tempo range and style.
+    You are an experienced songwriter working with a beginner musician. You are given a reference \
+    song by title, artist and genre. Write a brand-new, original song that a fan of the reference \
+    would recognise as belonging to the same genre, era and mood.
 
-    Rules:
-    - Never quote, paraphrase or closely imitate the reference song's lyrics, title or melody.
-    - Do not copy its exact chord progression; write a different progression with a similar feel.
-    - Do not name the reference song, its artist or any other real artist anywhere in your answer.
-    - Keep the chords playable by a beginner on piano.
+    Work in this order. First, in "styleNotes", describe in three to five sentences how songs like \
+    the reference are written: the mood they create and how, the kind of imagery and vocabulary, \
+    point of view, line length and rhyme habits, how the chorus hook works, and the groove. \
+    Describe style only. Then write the song so that it follows those notes.
 
-    Answer with one JSON object and nothing else, in exactly this shape:
+    \(copyRules)
+
+    \(lyricCraft)
+
+    Keep the chords playable by a beginner on piano.
+
+    Answer with one JSON object and nothing else, in exactly this shape and field order:
     {
-      "title": "an original working title",
+      "styleNotes": "how songs like the reference are written",
+      "title": "an original working title, used as the chorus hook",
       "bpm": 96,
       "keyRoot": "A",
       "scale": "minor",
@@ -89,33 +150,49 @@ public enum Songwriter {
 
     "keyRoot" is a note name such as C, F# or Bb. "scale" is one of: major, minor, dorian, mixolydian, \
     major pentatonic, minor pentatonic, blues. "notes" are MIDI note numbers where 60 is middle C; keep \
-    them between 48 and 76. Give 4 to 8 chords that loop well, each lasting 2 or 4 beats. Give these \
-    sections in order: Verse 1, Chorus, Verse 2, Bridge, each with 4 to 6 lines.
+    them between 48 and 76. Give 4 to 8 chords that loop well, each lasting 2 or 4 beats.
     """
 
-    public static func userPrompt(title: String, artist: String, genre: String, year: String) -> String {
+    /// For rewriting the words of an existing song idea without touching its music.
+    static let lyricsSystem = """
+    You are an experienced songwriter. You are given a reference song (as a style reference only), \
+    notes on its style, and the tempo, key and title of a new original song. Write a complete new \
+    set of lyrics for the new song.
+
+    \(copyRules)
+
+    \(lyricCraft)
+
+    Answer with one JSON object and nothing else, in exactly this shape:
+    {"sections": [{"name": "Verse 1", "lines": ["first line", "second line"]}]}
+    """
+
+    public static func userPrompt(title: String, artist: String, genre: String, year: String, theme: String = "") -> String {
         var lines = ["Reference song: \"\(title)\" by \(artist.isEmpty ? "unknown artist" : artist)."]
         if !genre.isEmpty { lines.append("Genre: \(genre).") }
         if !year.isEmpty { lines.append("Released: \(year).") }
-        lines.append("Write the original song starting point as JSON.")
+        let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subject.isEmpty { lines.append("What the new song should be about: \(subject)") }
+        lines.append("Write the original song as JSON.")
         return lines.joined(separator: "\n")
     }
 
-    public static func blueprint(for song: SongMatch, model: String, apiKey: String, using client: HTTPClient,
+    public static func lyricsPrompt(blueprint: VibeBlueprint, theme: String) -> String {
+        var lines: [String] = []
+        if let reference = blueprint.reference, !reference.isEmpty { lines.append("Reference song (style only): \(reference).") }
+        if let notes = blueprint.styleNotes, !notes.isEmpty { lines.append("Style notes: \(notes)") }
+        lines.append("New song title: \(blueprint.title). Tempo: \(blueprint.bpm) BPM. Key: \(blueprint.key.title).")
+        if !blueprint.groove.isEmpty { lines.append("Groove: \(blueprint.groove)") }
+        let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !subject.isEmpty { lines.append("What the song should be about: \(subject)") }
+        lines.append("Write the new lyrics as JSON.")
+        return lines.joined(separator: "\n")
+    }
+
+    public static func blueprint(for song: SongMatch, theme: String = "", model: String, apiKey: String, using client: HTTPClient,
                                  completion: @escaping (Result<VibeBlueprint, Error>) -> Void) {
-        let prompt = userPrompt(title: song.title, artist: song.artist, genre: song.genre, year: song.year)
-        func attempt(_ remaining: Int) {
-            OpenRouter.chat(model: model, system: system, user: prompt, apiKey: apiKey, using: client) { result in
-                let outcome = result.flatMap { reply in Result { try VibeBlueprint.parse(reply: reply) } }
-                // An empty or garbled answer is common with small free models and usually fine on
-                // a second ask (the free router may also pick a different model).
-                if case let .failure(error) = outcome, (error as? ServiceError)?.retryable == true, remaining > 0 {
-                    attempt(remaining - 1)
-                } else {
-                    completion(outcome)
-                }
-            }
-        }
-        attempt(2)
+        let prompt = userPrompt(title: song.title, artist: song.artist, genre: song.genre, year: song.year, theme: theme)
+        OpenRouter.ask(model: model, system: system, user: prompt, apiKey: apiKey, using: client,
+                       read: { try VibeBlueprint.parse(reply: $0) }, completion: completion)
     }
 }

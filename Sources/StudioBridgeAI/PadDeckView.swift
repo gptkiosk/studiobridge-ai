@@ -15,9 +15,9 @@ struct PadDeckView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Pads").font(.headline)
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 ForEach(PadDeckView.rows, id: \.self) { row in
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         ForEach(row, id: \.self) { index in
                             PadCell(
                                 number: index + 1,
@@ -32,6 +32,8 @@ struct PadDeckView: View {
                     }
                 }
             }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.55)))
             learnRow
         }
     }
@@ -75,23 +77,24 @@ private struct PadCell: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 8)
-                .fill(color.opacity(isPressed ? 1.0 : (isOn ? 0.75 : 0.32)))
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(borderColor, lineWidth: isOn || isLearnTarget ? 3 : 1)
-            Text("\(number)")
-                .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(.secondary)
-                .padding(5)
-            Text(action.title)
-                .font(.system(size: 12, weight: .semibold))
-                .multilineTextAlignment(.center)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(Color(red: 0.90, green: 0.87, blue: 0.83))
+            // The light under the pad: soft at rest, bright when the pad is on or held.
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(RadialGradient(
+                    gradient: Gradient(colors: [color.opacity(isPressed ? 1.0 : (isOn ? 0.9 : 0.5)), color.opacity(isPressed ? 0.55 : 0.0)]),
+                    center: .center, startRadius: 2, endRadius: isPressed || isOn ? 70 : 46
+                ))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(isLearnTarget ? Theme.warn : (isOn ? Color.white : Color.black.opacity(0.35)), lineWidth: isOn || isLearnTarget ? 3 : 1)
+            (Text("\(number)  ").font(.system(size: 11, weight: .heavy)) + Text(action.title).font(.system(size: 11, weight: .semibold)))
+                .foregroundColor(Color.black.opacity(0.78))
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
-                .padding(.horizontal, 4)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 7)
+                .padding(.top, 6)
         }
-        .frame(height: 72)
+        .frame(height: 76)
         .opacity(isDimmed ? 0.35 : 1)
         .contentShape(Rectangle())
         .help(helpText)
@@ -99,16 +102,11 @@ private struct PadCell: View {
 
     private var color: Color {
         switch action.group {
-        case .transport: return .green
-        case .inputs: return .orange
-        case .console: return .purple
-        case .scenes: return .blue
+        case .transport: return Color(red: 0.20, green: 0.78, blue: 0.42)
+        case .inputs: return Color(red: 1.00, green: 0.55, blue: 0.16)
+        case .console: return Theme.accent
+        case .scenes: return Color(red: 0.22, green: 0.58, blue: 1.00)
         }
-    }
-
-    private var borderColor: Color {
-        if isLearnTarget { return .orange }
-        return isOn ? Color.primary : color.opacity(0.6)
     }
 
     private var helpText: String {

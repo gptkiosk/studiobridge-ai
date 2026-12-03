@@ -83,6 +83,37 @@ final class DeckLinkTests: XCTestCase {
     }
 }
 
+final class DeckLayerTests: XCTestCase {
+    private func tone(_ name: String, in folder: URL) -> URL {
+        let url = folder.appendingPathComponent(name)
+        try? MusicGenerator.wav(pcm16: Data(repeating: 0, count: 48_000 * 4), sampleRate: 48_000, channels: 2).write(to: url)
+        return url
+    }
+
+    func testRowsTakeSwitchableInstrumentsAndLoseThemWhenReplaced() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: nil)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let hub = AudioHub(settings: DeckSettings())
+        hub.load(tone("Rhythm.wav", in: folder), into: 1)
+        XCTAssertEqual(hub.duration, 1.0, accuracy: 0.01)
+
+        hub.setLayers([tone("Drums.wav", in: folder), tone("Bass.wav", in: folder), folder.appendingPathComponent("Missing.wav")], slot: 1)
+        XCTAssertEqual(hub.layers[1].map { $0.name }, ["Drums", "Bass"])        // the unreadable file is left out
+        XCTAssertEqual(hub.layers[0], [])
+        hub.setLayerMuted(true, slot: 1, layer: 0)
+        XCTAssertEqual(hub.layers[1].map { $0.muted }, [true, false])
+        hub.setLayerMuted(true, slot: 1, layer: 9)                               // out of range: ignored
+        hub.setLayerMuted(true, slot: 7, layer: 0)
+
+        hub.load(tone("Other song.wav", in: folder), into: 1)                    // a new file replaces the layers
+        XCTAssertEqual(hub.layers[1], [])
+        hub.setLayers([tone("Drums.wav", in: folder)], slot: 1)
+        hub.clear(slot: 1)
+        XCTAssertEqual(hub.layers[1], [])
+    }
+}
+
 final class DeckSettingsTests: XCTestCase {
     func testOutOfRangeValuesAreClamped() throws {
         let json = Data(#"{"bpm": 900, "pitch": -20, "volumes": [2, -1, 0.5, 0.5], "stemPaths": ["a"]}"#.utf8)

@@ -6,6 +6,7 @@ import SwiftUI
 struct SongView: View {
     @ObservedObject var session: SongSession
     @ObservedObject var chords: ChordPlayer
+    @ObservedObject var splitter: SplitterSession
     @State private var keyEntry = ""
     @State private var showModels = false
     @State private var playNote: String?
@@ -29,7 +30,7 @@ struct SongView: View {
     private var referenceCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text("1. Pick a song you like the feel of").font(.headline)
+                Text("Pick a song you like the feel of").font(.headline)
                 HStack {
                     TextField("Song and artist, for example: Dreams Fleetwood Mac", text: $session.query, onCommit: { self.session.search() })
                         .textFieldStyle(RoundedBorderTextFieldStyle())
@@ -57,6 +58,11 @@ struct SongView: View {
                     .contentShape(Rectangle())
                     .onTapGesture { self.session.useTypedText() }
                 }
+                HStack {
+                    Text("About").font(.caption).foregroundColor(.secondary)
+                    TextField("What should your song be about? Optional, for example: driving home after a night shift", text: $session.theme)
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                }
                 Text("The song is only a style reference. What you get back is new: its own chords, words and title.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -70,7 +76,7 @@ struct SongView: View {
     private var keyCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text("2. Your OpenRouter key").font(.headline)
+                Text("Your OpenRouter account").font(.headline)
                 if session.hasKey {
                     HStack {
                         Image(systemName: "checkmark.seal.fill").foregroundColor(.green)
@@ -140,8 +146,12 @@ struct SongView: View {
             Button(action: {
                 self.session.createBlueprint()
             }) {
-                Text("3. Create my song idea").font(.system(size: 13, weight: .semibold))
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                    Text("Create my song idea").font(.system(size: 14, weight: .bold))
+                }
             }
+            .buttonStyle(PrimaryButtonStyle())
             .disabled(session.isWorking || session.reference == nil || !session.hasKey)
             if session.isWorking {
                 ProgressView().controlSize(.small)
@@ -179,6 +189,13 @@ struct SongView: View {
                 }
                 if !blueprint.groove.isEmpty {
                     Text(blueprint.groove).fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let notes = blueprint.styleNotes, !notes.isEmpty {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Style notes").font(.caption).foregroundColor(.secondary)
+                        Text(notes).font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 if !blueprint.chords.isEmpty {
@@ -237,11 +254,66 @@ struct SongView: View {
                         }
                     }
                 }
+                Divider()
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Make the music").font(.headline)
+                    HStack(spacing: 10) {
+                        Button(action: { self.session.generateMusic(.song, thenSplit: true) }) {
+                            VStack(spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "wand.and.stars")
+                                    Text("Make my karaoke song").font(.system(size: 13, weight: .bold))
+                                }
+                                Text("full song with AI vocals, then split · about $0.08").font(.system(size: 10)).foregroundColor(Color.white.opacity(0.8))
+                            }
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 4)
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .disabled(session.isWorking || splitter.isWorking || !session.hasKey || !splitter.isConfigured)
+                        .help(splitter.isConfigured
+                              ? "Generates the song, then splits it so the guide vocal can be turned down or off"
+                              : "Set up the splitter on the Karaoke tab first")
+                        self.splitStatus
+                        Spacer(minLength: 0)
+                    }
+                    Text("One step: the song is generated with a guide singer, then split into backing, rhythm and vocals and loaded on the Karaoke tab. Or make one piece at a time:")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 8) {
+                        ForEach(MusicGenerator.Kind.allCases, id: \.self) { kind in
+                            Button(action: { self.session.generateMusic(kind) }) {
+                                VStack(spacing: 1) {
+                                    Text(kind.title).font(.system(size: 12, weight: .semibold))
+                                    Text(kind.priceHint).font(.system(size: 10)).foregroundColor(.secondary)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                            .disabled(self.session.isWorking || !self.session.hasKey)
+                        }
+                        Spacer()
+                    }
+                    Text("These use OpenRouter's paid music models and are charged to your OpenRouter credit each time you press a button. The result is saved in the song's folder and loaded into the Backing track slot on the Karaoke tab.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Text("The words are on the Lyrics tab. Tempo and key have been set for the metronome and the keyboard guide.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    /// Progress of the split that follows a generated song.
+    private var splitStatus: some View {
+        switch splitter.status {
+        case .idle: return Text("")
+        case let .working(text): return Text(text).font(.caption).foregroundColor(.secondary)
+        case let .failed(text): return Text(text).font(.caption).foregroundColor(.red)
+        case let .done(text): return Text(text).font(.caption).foregroundColor(.green)
         }
     }
 

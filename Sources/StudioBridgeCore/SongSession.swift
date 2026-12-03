@@ -9,6 +9,8 @@ public struct SongSettings: Codable, Equatable {
     public var lastProject = ""
     /// How many beats the teleprompter stays on each line.
     public var beatsPerLine = 8
+    /// The singer's range, used for guide melodies.
+    public var voice = VoiceRange.medium
 
     public init() {}
 
@@ -19,6 +21,7 @@ public struct SongSettings: Codable, Equatable {
         if model.trimmingCharacters(in: .whitespaces).isEmpty { model = fallback.model }
         lastProject = try values.decodeIfPresent(String.self, forKey: .lastProject) ?? fallback.lastProject
         beatsPerLine = min(max(try values.decodeIfPresent(Int.self, forKey: .beatsPerLine) ?? fallback.beatsPerLine, 1), 32)
+        voice = (try? values.decodeIfPresent(VoiceRange.self, forKey: .voice)) ?? fallback.voice
     }
 }
 
@@ -33,6 +36,8 @@ public final class SongSession: ObservableObject {
     }
 
     @Published public var query = ""
+    /// What the user wants the song to be about (optional).
+    @Published public var theme = ""
     @Published public private(set) var matches: [SongMatch] = []
     @Published public private(set) var selected: SongMatch?
     @Published public private(set) var status = Status.idle
@@ -44,14 +49,21 @@ public final class SongSession: ObservableObject {
     @Published public private(set) var models: [ModelInfo] = []
     @Published public private(set) var modelsLoading = false
     @Published public private(set) var modelsError: String?
+    /// Singing directions for the current lyrics, if they have been made.
+    @Published public private(set) var guide: SingingGuide?
+    @Published public private(set) var voice: VoiceRange
     /// The lyrics as edited by the user.
     @Published public private(set) var lyrics = ""
 
     /// Called when a blueprint is created or reopened, so tempo and key can be applied elsewhere.
     public var onBlueprint: ((VibeBlueprint) -> Void)?
     public var onSettingsChanged: ((SongSettings) -> Void)?
+    /// Called with a newly generated audio file, so it can be loaded into the deck. The last
+    /// value is true when the user asked for it to be split into parts straight away.
+    public var onAudioGenerated: ((URL, MusicGenerator.Kind, Bool) -> Void)?
 
     private let client: HTTPClient
+    private let musicClient: HTTPClient
     private let secrets: SecretStore
     private let root: URL
     private var settings: SongSettings
@@ -59,13 +71,17 @@ public final class SongSession: ObservableObject {
     private var pendingLyricsSave: DispatchWorkItem?
     private var signIn: LoopbackCallbackServer?
 
+    /// - Parameter musicClient: used for music generation, which can take several minutes.
     public init(settings: SongSettings = SongSettings(), client: HTTPClient = URLSessionHTTPClient(),
+                musicClient: HTTPClient? = nil,
                 secrets: SecretStore = KeychainStore(), root: URL = ProjectStore.defaultRoot) {
         self.settings = settings
         self.client = client
+        self.musicClient = musicClient ?? (client is URLSessionHTTPClient ? URLSessionHTTPClient(timeout: 900) : client)
         self.secrets = secrets
         self.root = root
         model = settings.model
+        voice = settings.voice
         hasKey = !(secrets.read(KeychainStore.openRouterAccount) ?? "").isEmpty
     }
 
@@ -74,9 +90,12 @@ public final class SongSession: ObservableObject {
         guard !settings.lastProject.isEmpty else { return }
         let folder = URL(fileURLWithPath: settings.lastProject, isDirectory: true)
         guard let saved = ProjectStore.load(folder) else { return }
+        projectFolder = folder          // before the lyrics, so their saved timings can be found
         blueprint = saved.blueprint
         lyrics = saved.lyrics
+        theme = saved.blueprint.theme ?? ""
         projectFolder = folder
+        guide = ProjectStore.loadGuide(in: folder)
         onBlueprint?(saved.blueprint)
     }
 
@@ -235,12 +254,16 @@ public final class SongSession: ObservableObject {
         request += 1
         let current = request
         status = .working("Writing an original song idea… this can take up to a minute.")
-        Songwriter.blueprint(for: song, model: model, apiKey: key, using: client) { [weak self] result in
+        let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        Songwriter.blueprint(for: song, theme: subject, model: model, apiKey: key, using: client) { [weak self] result in
             guard let self = self, current == self.request else { return }
             switch result {
             case let .failure(error):
                 self.status = .failed(error.localizedDescription)
-            case let .success(blueprint):
+            case var .success(blueprint):
+                let details = [song.genre, song.year].filter { !$0.isEmpty }.joined(separator: ", ")
+                blueprint.reference = "\"\(song.title)\"" + (song.artist.isEmpty ? "" : " by \(song.artist)") + (details.isEmpty ? "" : " (\(details))")
+                blueprint.theme = subject.isEmpty ? nil : subject
                 self.adopt(blueprint)
             }
         }
@@ -248,6 +271,7 @@ public final class SongSession: ObservableObject {
 
     private func adopt(_ new: VibeBlueprint) {
         blueprint = new
+        guide = nil
         lyrics = new.lyricsText
         do {
             let folder = try ProjectStore.save(new, lyrics: lyrics, root: root)
@@ -260,6 +284,188 @@ public final class SongSession: ObservableObject {
             status = .failed("The song was created but could not be saved: \(error.localizedDescription)")
         }
         onBlueprint?(new)
+    }
+
+    // MARK: Singing guide and rewrites
+
+    public func setVoice(_ range: VoiceRange) {
+        guard range != voice else { return }
+        voice = range
+        settings.voice = range
+        onSettingsChanged?(settings)
+    }
+
+    private func readyKey() -> String? {
+        guard let key = secrets.read(KeychainStore.openRouterAccount), !key.isEmpty else {
+            hasKey = false
+            status = .failed("Sign in to OpenRouter first.")
+            return nil
+        }
+        return key
+    }
+
+    /// Asks the AI how to sing each line, with a guide melody in the song's key.
+    public func createSingingGuide() {
+        guard let blueprint = blueprint else {
+            status = .failed("Create a song idea first.")
+            return
+        }
+        let words = lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !words.isEmpty else {
+            status = .failed("There are no lyrics yet.")
+            return
+        }
+        guard let key = readyKey() else { return }
+        request += 1
+        let current = request
+        let range = voice.notes
+        status = .working("Working out how to sing it…")
+        OpenRouter.ask(model: model, system: VocalCoach.guideSystem,
+                       user: VocalCoach.guidePrompt(blueprint: blueprint, lyrics: words, voice: voice),
+                       apiKey: key, using: client,
+                       read: { try SingingGuide.parse(reply: $0, range: range) }) { [weak self] result in
+            guard let self = self, current == self.request else { return }
+            switch result {
+            case let .failure(error):
+                self.status = .failed(error.localizedDescription)
+            case let .success(guide):
+                self.guide = guide
+                if let folder = self.projectFolder { try? ProjectStore.saveGuide(guide, in: folder) }
+                self.status = .done("Singing guide ready.")
+            }
+        }
+    }
+
+    /// Writes a complete new set of lyrics for the current song, keeping its music. The previous
+    /// lyrics are kept beside the song as "Lyrics (previous).txt".
+    public func writeNewLyrics() {
+        guard var blueprint = blueprint else {
+            status = .failed("Create a song idea first.")
+            return
+        }
+        guard let key = readyKey() else { return }
+        request += 1
+        let current = request
+        let before = lyrics
+        let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
+        status = .working("Writing new lyrics…")
+        OpenRouter.ask(model: model, system: Songwriter.lyricsSystem,
+                       user: Songwriter.lyricsPrompt(blueprint: blueprint, theme: subject),
+                       apiKey: key, using: client, read: { try VibeBlueprint.parseLyrics(reply: $0) }) { [weak self] result in
+            guard let self = self, current == self.request else { return }
+            switch result {
+            case let .failure(error):
+                self.status = .failed(error.localizedDescription)
+            case let .success(text):
+                guard self.lyrics == before else {
+                    self.status = .failed("The lyrics changed while new ones were being written, so nothing was replaced.")
+                    return
+                }
+                if let folder = self.projectFolder {
+                    try? Data(before.utf8).write(to: folder.appendingPathComponent("Lyrics (previous).txt"), options: .atomic)
+                    blueprint.theme = subject.isEmpty ? nil : subject
+                    self.blueprint = blueprint
+                    _ = try? ProjectStore.save(blueprint, lyrics: text, root: folder.deletingLastPathComponent())
+                }
+                self.guide = nil
+                self.setLyrics(text)
+                self.status = .done("New lyrics written. The old ones are saved as \"Lyrics (previous).txt\".")
+            }
+        }
+    }
+
+    /// Asks the AI for a replacement for one lyric line and puts it into the lyrics.
+    public func rewriteLine(_ id: Int, style: VocalCoach.Rewrite) {
+        let sheet = LyricSheet(text: lyrics)
+        guard sheet.lines.indices.contains(id) else { return }
+        guard let key = readyKey() else { return }
+        let line = sheet.lines[id]
+        let previous = id > 0 && sheet.lines[id - 1].section == line.section ? sheet.lines[id - 1].text : nil
+        if style == .rhyme && previous == nil {
+            status = .failed("There is no line above this one in its section to rhyme with.")
+            return
+        }
+        request += 1
+        let current = request
+        let before = lyrics
+        status = .working("Rewriting the line…")
+        OpenRouter.ask(model: model, system: VocalCoach.rewriteSystem,
+                       user: VocalCoach.rewritePrompt(line: line.text, previous: previous, section: sheet.sections[line.section].name, style: style),
+                       apiKey: key, using: client, read: { try VocalCoach.cleanLine($0) }) { [weak self] result in
+            guard let self = self, current == self.request else { return }
+            switch result {
+            case let .failure(error):
+                self.status = .failed(error.localizedDescription)
+            case let .success(newLine):
+                guard self.lyrics == before else {
+                    self.status = .failed("The lyrics changed while the line was being rewritten, so nothing was replaced.")
+                    return
+                }
+                self.setLyrics(LyricSheet.replacing(line: id, with: newLine, in: before))
+                self.status = .done("Line rewritten. It was: \(line.text)")
+            }
+        }
+    }
+
+    // MARK: Music
+
+    /// Generates audio for the current song with a paid OpenRouter music model, saves it in the
+    /// song's folder and hands it to the deck.
+    /// - Parameter thenSplit: hand the result on to the stem splitter as soon as it is saved.
+    public func generateMusic(_ kind: MusicGenerator.Kind, thenSplit: Bool = false) {
+        guard let blueprint = blueprint, let folder = projectFolder else {
+            status = .failed("Create a song idea first.")
+            return
+        }
+        if kind == .song && lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            status = .failed("There are no lyrics to sing. Add some on the Lyrics tab.")
+            return
+        }
+        guard let key = secrets.read(KeychainStore.openRouterAccount), !key.isEmpty else {
+            hasKey = false
+            status = .failed("Sign in to OpenRouter first.")
+            return
+        }
+        request += 1
+        let current = request
+        status = .working("Making the \(kind.title.lowercased())… this can take a few minutes.")
+        let prompt = MusicGenerator.prompt(for: kind, blueprint: blueprint, lyrics: lyrics)
+        musicClient.send(MusicGenerator.request(for: kind, prompt: prompt, apiKey: key)) { [weak self] result in
+            guard let self = self else { return }
+            let log = folder.appendingPathComponent("Generation log.txt")
+            switch result {
+            case let .failure(error):
+                Self.append("time: \(ISO8601DateFormatter().string(from: Date()))\nmodel: \(kind.model)\nfailed before any answer: \(error.localizedDescription)\n\n", to: log)
+                if current == self.request { self.status = .failed(error.localizedDescription) }
+            case let .success((data, response)):
+                let outcome = Result { try MusicGenerator.parse(body: data, status: response.statusCode) }
+                Self.append(MusicGenerator.diagnostics(kind: kind, status: response.statusCode, body: data, result: outcome), to: log)
+                // The audio is kept even if the user pressed Cancel meanwhile: it has been paid for.
+                switch outcome {
+                case let .failure(error):
+                    if current == self.request { self.status = .failed(error.localizedDescription) }
+                case let .success(output):
+                    let file = folder.appendingPathComponent(kind.fileName + "." + output.fileExtension)
+                    do {
+                        try output.audio.write(to: file, options: .atomic)
+                    } catch {
+                        if current == self.request { self.status = .failed("The audio arrived but could not be saved: \(error.localizedDescription)") }
+                        return
+                    }
+                    if current == self.request {
+                        self.status = .done(thenSplit
+                            ? "\(kind.title) saved. Now splitting it into parts…"
+                            : "\(kind.title) saved and loaded on the Karaoke tab.")
+                    }
+                    self.onAudioGenerated?(file, kind, thenSplit)
+                }
+            }
+        }
+    }
+
+    private static func append(_ text: String, to url: URL) {
+        let existing = (try? Data(contentsOf: url)) ?? Data()
+        try? (existing + Data(text.utf8)).write(to: url, options: .atomic)
     }
 
     public func cancel() {
@@ -281,6 +487,34 @@ public final class SongSession: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
     }
 
+    // MARK: Lyric timings
+
+    private struct StoredTimings: Codable {
+        var lines: [String]
+        var times: [Double]
+    }
+
+    private var timingsFile: URL? {
+        return projectFolder?.appendingPathComponent("Lyrics timing.json")
+    }
+
+    /// Saved line start times, if they were made for exactly these lines.
+    public func storedTimings(for lines: [String]) -> [Double]? {
+        guard let file = timingsFile, let data = try? Data(contentsOf: file),
+              let stored = try? JSONDecoder().decode(StoredTimings.self, from: data),
+              stored.lines == lines, stored.times.count == lines.count else { return nil }
+        return stored.times
+    }
+
+    public func storeTimings(_ times: [Double], for lines: [String]) {
+        guard let file = timingsFile else { return }
+        if times.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+        } else if let data = try? JSONEncoder().encode(StoredTimings(lines: lines, times: times)) {
+            try? data.write(to: file, options: .atomic)
+        }
+    }
+
     public func flush() {
         guard let work = pendingLyricsSave, !work.isCancelled else { return }
         work.perform()
@@ -288,30 +522,52 @@ public final class SongSession: ObservableObject {
     }
 }
 
-/// Steps through the lyrics in time with the tempo. Main thread only.
+/// Shows which lyric line is current. With audio in the deck it follows the playback position,
+/// so rewinding or restarting the music moves the words too. Without audio it steps through the
+/// lines at the tempo. Main thread only.
 public final class Teleprompter: ObservableObject {
     @Published public private(set) var sheet = LyricSheet(text: "")
-    /// The id of the highlighted line.
+    /// The id of the highlighted line; nil before the first line is due.
     @Published public private(set) var currentLine: Int?
     @Published public private(set) var isScrolling = false
     @Published public private(set) var beatsPerLine: Int
+    /// The moment each line starts, in seconds of the song, when they have been tapped in.
+    /// Empty when there are none; then lines are spread evenly from `startOffset`.
+    @Published public private(set) var timings: [Double] = []
+    /// Where the first line starts when there are no tapped timings.
+    @Published public private(set) var startOffset: Double = 0
+    /// True while the user is tapping in the start of each line.
+    @Published public private(set) var isTapping = false
 
     /// Supplies the tempo each time a line is scheduled, so tempo changes take effect at once.
     public var tempo: () -> Int = { 100 }
     /// Called when scrolling starts or stops from the screen or by reaching the end.
     public var onScrollingChanged: ((Bool) -> Void)?
     public var onBeatsPerLineChanged: ((Int) -> Void)?
+    /// Called with the line texts and their start times when timings are tapped in or cleared.
+    public var onTimingsChanged: (([String], [Double]) -> Void)?
 
     private var run = 0
+    private var tapped: [Double] = []
 
     public init(beatsPerLine: Int = 8) {
         self.beatsPerLine = min(max(beatsPerLine, 1), 32)
     }
 
+    public var hasTimings: Bool {
+        return !timings.isEmpty && timings.count == sheet.lines.count
+    }
+
     public func setText(_ text: String) {
         let new = LyricSheet(text: text)
         guard new != sheet else { return }
+        let sameLines = new.lines.map { $0.text } == sheet.lines.map { $0.text }
         sheet = new
+        if !sameLines {
+            // Timings belong to particular words; changed lyrics need them tapped in again.
+            timings = []
+            isTapping = false
+        }
         if let line = currentLine, line >= new.lines.count { currentLine = new.lines.isEmpty ? nil : 0 }
     }
 
@@ -319,6 +575,87 @@ public final class Teleprompter: ObservableObject {
         beatsPerLine = min(max(value, 1), 32)
         onBeatsPerLineChanged?(beatsPerLine)
     }
+
+    // MARK: Following the music
+
+    /// Called as playback moves. Picks the line that belongs at `position` seconds.
+    public func follow(position: Double) {
+        guard !isTapping, !sheet.lines.isEmpty else { return }
+        let line: Int?
+        if hasTimings {
+            // A slight lead, so the line is lit just before it is sung.
+            line = timings.lastIndex { $0 <= position + 0.2 }
+        } else {
+            let secondsPerLine = 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine)
+            let elapsed = position - startOffset
+            line = elapsed < 0 ? nil : min(Int(elapsed / secondsPerLine), sheet.lines.count - 1)
+        }
+        if line != currentLine { currentLine = line }
+    }
+
+    /// The song time at which a line starts, for jumping the music to it.
+    public func startTime(ofLine id: Int) -> Double? {
+        guard sheet.lines.indices.contains(id) else { return nil }
+        if hasTimings { return timings[id] }
+        return startOffset + Double(id) * 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine)
+    }
+
+    /// "The singing starts here": anchors the evenly spread lines to a moment in the song.
+    public func setStartOffset(_ seconds: Double) {
+        startOffset = max(0, seconds)
+    }
+
+    /// Timings loaded from disk. Ignored unless there is exactly one per line, in order.
+    public func setTimings(_ times: [Double]) {
+        guard times.count == sheet.lines.count, times == times.sorted() else { return }
+        timings = times
+    }
+
+    /// Timings worked out automatically: used and saved like tapped ones.
+    public func applyTimings(_ times: [Double]) {
+        guard times.count == sheet.lines.count, !times.isEmpty else { return }
+        isTapping = false
+        timings = times
+        onTimingsChanged?(sheet.lines.map { $0.text }, times)
+    }
+
+    public func clearTimings() {
+        timings = []
+        onTimingsChanged?(sheet.lines.map { $0.text }, [])
+    }
+
+    /// Starts recording line starts: the user taps once as each line begins while the song plays.
+    public func beginTapping() {
+        guard !sheet.lines.isEmpty else { return }
+        setScrolling(false)
+        tapped = []
+        isTapping = true
+        currentLine = nil
+    }
+
+    /// Records that the next line starts now. Finishes by itself after the last line.
+    public func tap(at position: Double) {
+        guard isTapping, tapped.count < sheet.lines.count else { return }
+        tapped.append(max(position, tapped.last ?? 0))
+        currentLine = tapped.count - 1
+        if tapped.count == sheet.lines.count {
+            timings = tapped
+            isTapping = false
+            onTimingsChanged?(sheet.lines.map { $0.text }, timings)
+        }
+    }
+
+    public func cancelTapping() {
+        isTapping = false
+        tapped = []
+    }
+
+    /// How many lines have been tapped so far.
+    public var tappedCount: Int {
+        return tapped.count
+    }
+
+    // MARK: Stepping at the tempo (no audio loaded)
 
     public func jump(toSection index: Int) {
         guard sheet.sections.indices.contains(index), let line = sheet.sections[index].firstLine else { return }
