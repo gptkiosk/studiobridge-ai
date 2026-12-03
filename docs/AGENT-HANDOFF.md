@@ -182,8 +182,9 @@ machine.
 
 - `main` (`0de764c`) is the last version the owner used end to end.
 - `feature/record-learn` (`91b55bb`) adds the Record and Learn tabs, pad drums, export and
-  stable signing. It is committed locally, **not pushed, and not tried by the owner on the
-  hardware**. It is the build currently installed on the studio Mac.
+  stable signing, and this document. It is pushed to GitHub but has no pull request, and has
+  **not been tried by the owner on the hardware**. It is the build currently installed on the
+  studio Mac.
 - Decide with the owner whether visual work branches from `feature/record-learn` or waits for
   it to reach `main`. Two agents editing the same view files at once will conflict.
 
