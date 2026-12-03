@@ -1,0 +1,249 @@
+import Combine
+import Foundation
+
+/// The app's state for the hardware bridge: settings, what is currently held or pressed, and the
+/// pad actions. Everything published here changes on the main thread only.
+public final class BridgeController: ObservableObject {
+    public let midi: MIDIManager
+
+    @Published public private(set) var config: AppConfig
+    /// Keys currently held on the piano (as played, before any octave shift).
+    @Published public private(set) var heldKeys: Set<UInt8> = []
+    /// 0-based indexes of pads currently held.
+    @Published public private(set) var pressedPads: Set<Int> = []
+    /// The input last armed from the pads. Live is the authority on what is really armed;
+    /// this only mirrors the pad presses.
+    @Published public private(set) var armed: PadAction?
+    /// Karaoke vocal mute. The audio deck (Phase 3) will follow this.
+    @Published public private(set) var vocalMuted = false
+    /// Lyrics auto-scroll. The teleprompter (Phase 4) will follow this.
+    @Published public private(set) var lyricsScrolling = false
+    /// While learning: the 0-based index of the pad waiting to be pressed.
+    @Published public private(set) var learningPad: Int?
+
+    /// Called after a pad (hardware or on screen) has toggled the lyrics scroll.
+    public var onLyricsScrollToggled: ((Bool) -> Void)?
+
+    /// Called after a pad (hardware or on screen) has toggled the vocal mute.
+    public var onVocalMuteToggled: ((Bool) -> Void)?
+
+    private let splitter: KeyboardSplitter
+    private let mapper: PadMapper
+    private let configURL: URL?
+    private var learned: [UInt8] = []
+
+    /// - Parameter configURL: where changes are saved; nil keeps them in memory (used by tests).
+    public init(config: AppConfig, configURL: URL? = AppConfig.defaultURL) {
+        self.config = config
+        self.configURL = configURL
+        midi = MIDIManager(config: config)
+        splitter = KeyboardSplitter(settings: config.split)
+        mapper = PadMapper(notes: config.padNotes, actions: config.padActions)
+    }
+
+    public func start() {
+        let splitter = self.splitter
+        let mapper = self.mapper
+        midi.route = { role, messages in
+            switch role {
+            case .piano: return messages.flatMap { splitter.process($0) }
+            case .pads: return messages.flatMap { mapper.process($0) }
+            }
+        }
+        midi.onMessage = { [weak self] role, message in
+            self?.handle(message, from: role)
+        }
+        midi.onDisconnect = { [weak self] role in
+            self?.deviceLost(role)
+        }
+        midi.start()
+    }
+
+    public func stop() {
+        midi.sendToKeysPort(splitter.releaseAll())
+        midi.stop()
+    }
+
+    // MARK: Settings
+
+    public func setSplit(_ split: SplitSettings) {
+        var cleaned = split
+        cleaned.sanitize()
+        guard cleaned != config.split else { return }
+        config.split = cleaned
+        splitter.settings = cleaned
+        save()
+    }
+
+    public func setKey(_ key: MusicalKey) {
+        guard key != config.key else { return }
+        config.key = key
+        save()
+    }
+
+    public func setDeck(_ deck: DeckSettings) {
+        guard deck != config.deck else { return }
+        config.deck = deck
+        save()
+    }
+
+    /// Lets the karaoke deck keep pad 8's light in step when the mode is changed on screen.
+    public func setVocalMuted(_ muted: Bool) {
+        if vocalMuted != muted { vocalMuted = muted }
+    }
+
+    public func setSong(_ song: SongSettings) {
+        guard song != config.song else { return }
+        config.song = song
+        save()
+    }
+
+    /// Lets the teleprompter keep pad 4's light in step.
+    public func setLyricsScrolling(_ on: Bool) {
+        if lyricsScrolling != on { lyricsScrolling = on }
+    }
+
+    /// Connects the songwriting screens: a new blueprint sets the tempo and key, pad 4 runs the
+    /// teleprompter, and their settings are saved. Callbacks, not Combine, for the reason below.
+    public func link(session: SongSession, teleprompter: Teleprompter, hub: AudioHub) {
+        session.onBlueprint = { [weak self, weak hub] blueprint in
+            hub?.setBPM(blueprint.bpm)
+            self?.setKey(blueprint.key)
+        }
+        session.onSettingsChanged = { [weak self] settings in
+            guard let self = self else { return }
+            var song = settings
+            song.beatsPerLine = self.config.song.beatsPerLine
+            self.setSong(song)
+        }
+        teleprompter.tempo = { [weak hub] in hub?.bpm ?? 100 }
+        teleprompter.onScrollingChanged = { [weak self] on in
+            self?.setLyricsScrolling(on)
+        }
+        teleprompter.onBeatsPerLineChanged = { [weak self] beats in
+            guard let self = self else { return }
+            var song = self.config.song
+            song.beatsPerLine = beats
+            self.setSong(song)
+        }
+        onLyricsScrollToggled = { [weak teleprompter] on in
+            teleprompter?.setScrolling(on, notify: false)
+        }
+    }
+
+    /// Makes pad 8 and the deck's mode switch drive the same thing, and saves the deck's settings.
+    ///
+    /// Plain callbacks are used on purpose. Observing the two `@Published` values from each other
+    /// loops forever, because `@Published` announces a change before the new value is stored.
+    public func link(to hub: AudioHub) {
+        onVocalMuteToggled = { [weak hub] muted in
+            hub?.setVocalMuted(muted)
+        }
+        hub.onModeChanged = { [weak self] mode in
+            self?.setVocalMuted(mode == .karaoke)
+        }
+        hub.onSettingsChanged = { [weak self] settings in
+            self?.setDeck(settings)
+        }
+    }
+
+    private func save() {
+        guard let url = configURL else { return }
+        try? config.save(to: url)
+    }
+
+    // MARK: Hardware input (main thread)
+
+    func handle(_ message: MIDIMessage, from role: DeviceRole) {
+        switch (role, message) {
+        case let (.piano, .noteOn(_, note, _)):
+            heldKeys.insert(note)
+        case let (.piano, .noteOff(_, note, _)):
+            heldKeys.remove(note)
+        case let (.pads, .noteOn(_, note, _)):
+            if learningPad != nil {
+                learn(note)
+            } else if let index = mapper.padIndex(forNote: note) {
+                pressedPads.insert(index)
+                applyState(for: config.padActions[index])
+            }
+        case let (.pads, .noteOff(_, note, _)):
+            if let index = mapper.padIndex(forNote: note) { pressedPads.remove(index) }
+        default:
+            break
+        }
+    }
+
+    private func deviceLost(_ role: DeviceRole) {
+        switch role {
+        case .piano:
+            heldKeys.removeAll()
+            midi.sendToKeysPort(splitter.releaseAll())
+        case .pads:
+            pressedPads.removeAll()
+            cancelLearning()
+        }
+    }
+
+    // MARK: Pad actions
+
+    /// A click on an on-screen pad: does what pressing the hardware pad does.
+    public func tapPad(_ index: Int) {
+        guard learningPad == nil, config.padActions.indices.contains(index) else { return }
+        let action = config.padActions[index]
+        if !action.isLocal {
+            let note = PadMapper.outputNote(forPad: index)
+            midi.sendToControlPort(.noteOn(channel: PadMapper.outputChannel, note: note, velocity: 127))
+            midi.sendToControlPort(.noteOff(channel: PadMapper.outputChannel, note: note, velocity: 0))
+        }
+        applyState(for: action)
+    }
+
+    private func applyState(for action: PadAction) {
+        switch action {
+        case .karaokeMute:
+            vocalMuted.toggle()
+            onVocalMuteToggled?(vocalMuted)
+        case .teleprompterScroll:
+            lyricsScrolling.toggle()
+            onLyricsScrollToggled?(lyricsScrolling)
+        case .armMic1, .armMic2, .armKeys:
+            armed = armed == action ? nil : action
+        default:
+            break
+        }
+    }
+
+    // MARK: Learning the pad layout
+
+    /// Asks for pads 1 to 16 in turn and records the note each one sends.
+    public func startLearning() {
+        learned = []
+        learningPad = 0
+        pressedPads.removeAll()
+        mapper.setSilent(true)
+    }
+
+    public func cancelLearning() {
+        guard learningPad != nil else { return }
+        learned = []
+        learningPad = nil
+        mapper.setSilent(false)
+    }
+
+    private func learn(_ note: UInt8) {
+        // A second hit on a pad already learned would give two pads the same note.
+        guard !learned.contains(note) else { return }
+        learned.append(note)
+        if learned.count < PadMapper.padCount {
+            learningPad = learned.count
+            return
+        }
+        config.padNotes = learned
+        mapper.update(notes: learned, actions: config.padActions)
+        learned = []
+        learningPad = nil
+        mapper.setSilent(false)
+        save()
+    }
+}

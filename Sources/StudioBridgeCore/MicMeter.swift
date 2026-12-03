@@ -1,0 +1,73 @@
+import Accelerate
+import AVFoundation
+import CoreAudio
+
+/// Watches the level of an input device. It has its own engine so that it never touches the
+/// playback graph, and it only keeps the loudest sample since it was last asked.
+final class MicMeter {
+    private let engine = AVAudioEngine()
+    private let lock = NSLock()
+    private var peakLeft: Float = 0
+    private var peakRight: Float = 0
+    private(set) var isRunning = false
+
+    func start(deviceID: AudioDeviceID?) throws {
+        stop()
+        let input = engine.inputNode
+        if let deviceID = deviceID {
+            try input.auAudioUnit.setDeviceID(deviceID)
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            throw NSError(domain: "StudioBridge", code: 1, userInfo: [NSLocalizedDescriptionKey: "The input device has no channels."])
+        }
+        // A small buffer is requested so the meter can refresh 25 times a second; the system may
+        // hand over larger ones, in which case the meter simply updates less often.
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.measure(buffer)
+        }
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            throw error
+        }
+        isRunning = true
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        isRunning = false
+        lock.lock()
+        peakLeft = 0
+        peakRight = 0
+        lock.unlock()
+    }
+
+    /// The loudest samples since the last call, as linear peaks (1.0 is full scale).
+    func takePeaks() -> (left: Float, right: Float) {
+        lock.lock(); defer { lock.unlock() }
+        let result = (peakLeft, peakRight)
+        peakLeft = 0
+        peakRight = 0
+        return result
+    }
+
+    private func measure(_ buffer: AVAudioPCMBuffer) {
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        let count = vDSP_Length(buffer.frameLength)
+        var left: Float = 0
+        vDSP_maxmgv(channels[0], 1, &left, count)
+        var right = left   // a one-channel device shows the same level on both meters
+        if buffer.format.channelCount > 1 {
+            vDSP_maxmgv(channels[1], 1, &right, count)
+        }
+        lock.lock()
+        peakLeft = max(peakLeft, left)
+        peakRight = max(peakRight, right)
+        lock.unlock()
+    }
+}
