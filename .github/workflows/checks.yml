@@ -1,0 +1,77 @@
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    name: Tests, build and layout
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        run: |
+          swift --version
+          xcodebuild -version
+
+      - name: Unit tests
+        run: swift test
+
+      - name: Build the app
+        run: ./build.sh
+
+      - name: App runs on macOS 11 on both architectures
+        run: |
+          binary="build/StudioBridge AI.app/Contents/MacOS/StudioBridgeAI"
+          archs=$(lipo -archs "$binary")
+          echo "architectures: $archs"
+          case "$archs" in *x86_64*) ;; *) echo "::error::Intel slice missing"; exit 1 ;; esac
+          case "$archs" in *arm64*) ;; *) echo "::error::Apple silicon slice missing"; exit 1 ;; esac
+          versions=$(vtool -show-build "$binary" | awk '/minos/ {print $2}' | sort -u)
+          echo "minimum macOS: $versions"
+          if [ "$versions" != "11.0" ]; then
+            echo "::error::The app must run on macOS 11.0, but the build requires: $versions"
+            exit 1
+          fi
+          plutil -extract LSMinimumSystemVersion raw "build/StudioBridge AI.app/Contents/Info.plist" | grep -qx "11.0"
+          codesign --verify "build/StudioBridge AI.app"
+
+      - name: Every screen renders
+        run: swift run StudioBridgeAI --screenshots "$RUNNER_TEMP/screenshots"
+
+      - name: Keep the rendered screens
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+
+  splitter:
+    name: Splitter service
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Python files compile
+        run: python3 -m py_compile splitter/server.py splitter/align.py
+      - name: Service refuses requests without the secret
+        run: |
+          export SPLITTER_HOME="$RUNNER_TEMP/splitter" SPLITTER_PORT=8765
+          mkdir -p "$SPLITTER_HOME"
+          python3 splitter/server.py &
+          for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null http://127.0.0.1:8765/health && break; sleep 0.5; done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/health)" = 401
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "X-StudioBridge-Token: $(cat "$SPLITTER_HOME/token")" http://127.0.0.1:8765/health)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H "X-StudioBridge-Token: $(cat "$SPLITTER_HOME/token")" http://127.0.0.1:8765/jobs/../token)" = 404
+          test "$(stat -c %a "$SPLITTER_HOME/token")" = 600

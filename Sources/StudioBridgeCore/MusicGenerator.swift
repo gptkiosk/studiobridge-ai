@@ -179,7 +179,7 @@ public enum MusicGenerator {
         return (wav(pcm16: audio, sampleRate: 48_000, channels: 2), "wav", true)
     }
 
-    static func wav(pcm16: Data, sampleRate: UInt32, channels: UInt16) -> Data {
+    public static func wav(pcm16: Data, sampleRate: UInt32, channels: UInt16) -> Data {
         func le32(_ value: UInt32) -> [UInt8] { return [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF), UInt8((value >> 16) & 0xFF), UInt8(value >> 24)] }
         func le16(_ value: UInt16) -> [UInt8] { return [UInt8(value & 0xFF), UInt8(value >> 8)] }
         let size = UInt32(pcm16.count)

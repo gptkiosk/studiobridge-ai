@@ -1,0 +1,7 @@
+# Pinned: Demucs is no longer maintained upstream, and newer torchaudio releases changed how
+# audio files are written.
+torch==2.5.1
+torchaudio==2.5.1
+demucs==4.0.1
+soundfile
+openai-whisper==20250625

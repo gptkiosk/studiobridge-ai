@@ -205,7 +205,7 @@ public final class BridgeController: ObservableObject {
 
     // MARK: Hardware input (main thread)
 
-    func handle(_ message: MIDIMessage, from role: DeviceRole) {
+    public func handle(_ message: MIDIMessage, from role: DeviceRole) {
         switch (role, message) {
         case let (.piano, .noteOn(_, note, _)):
             heldKeys.insert(note)
