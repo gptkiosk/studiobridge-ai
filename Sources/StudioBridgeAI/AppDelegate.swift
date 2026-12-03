@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        UserDefaults.standard.register(defaults: [AppDelegate.keepOnTopKey: true])
+        UserDefaults.standard.register(defaults: [AppDelegate.keepOnTopKey: false])
         buildMainMenu()
         buildStatusItem()
         buildWindow()
@@ -224,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isMovableByWindowBackground = true
         window.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.072, blue: 0.065, alpha: 1)
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 900, height: 660)
         window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach))
         window.delegate = self
@@ -237,9 +238,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return UserDefaults.standard.bool(forKey: AppDelegate.keepOnTopKey)
     }
 
-    /// Floating keeps the console above Ableton Live while the user plays.
+    /// Floating keeps the console above Ableton Live while the user plays (disabled in Full Screen so Spaces swiping works).
     private func applyWindowLevel() {
-        window?.level = keepOnTop ? .floating : .normal
+        let isFullScreen = window?.styleMask.contains(.fullScreen) == true
+        window?.level = (keepOnTop && !isFullScreen) ? .floating : .normal
+    }
+
+    func windowWillEnterFullScreen(_ notification: Notification) {
+        window?.level = .normal
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        applyWindowLevel()
     }
 
     private func showConsole() {
@@ -286,6 +296,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         editMenu.addItem(NSMenuItem(title: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"))
         editItem.submenu = editMenu
         main.addItem(editItem)
+
+        let viewItem = NSMenuItem()
+        let viewMenu = NSMenu(title: "View")
+        let fullScreenItem = NSMenuItem(title: "Enter Full Screen", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        fullScreenItem.keyEquivalentModifierMask = [.command, .control]
+        viewMenu.addItem(fullScreenItem)
+        viewItem.submenu = viewMenu
+        main.addItem(viewItem)
 
         let windowItem = NSMenuItem()
         let windowMenu = NSMenu(title: "Window")
