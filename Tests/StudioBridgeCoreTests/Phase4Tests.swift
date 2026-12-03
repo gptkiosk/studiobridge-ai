@@ -232,6 +232,19 @@ final class SongSessionTests: XCTestCase {
         reopened.restore()
         XCTAssertEqual(reopened.blueprint?.bpm, 94)
         XCTAssertEqual(reopened.lyrics, "[Verse 1]\nnew words")
+
+        // Saved projects can be listed and switched between cleanly.
+        let second = VibeBlueprint(
+            title: "Midnight Porch", bpm: 88, key: MusicalKey(root: 7, scale: .major),
+            groove: "Warm acoustic guitar strum", chords: [], sections: [.init(name: "Verse 1", lines: ["Porch light humming"])],
+            musicPrompt: "Acoustic folk"
+        )
+        let secondFolder = try ProjectStore.save(second, lyrics: second.lyricsText, root: root)
+        let listed = reopened.savedProjects()
+        XCTAssertEqual(listed.count, 2)
+        XCTAssertTrue(reopened.openProject(at: secondFolder))
+        XCTAssertEqual(reopened.blueprint?.title, "Midnight Porch")
+        XCTAssertEqual(reopened.projectFolder?.standardizedFileURL, secondFolder.standardizedFileURL)
     }
 
     func testFailuresAreReportedInPlainWords() {

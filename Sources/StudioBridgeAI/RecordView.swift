@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import StudioBridgeCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -53,14 +54,29 @@ struct RecordView: View {
                 Card { self.finish }
             }
         }
-        .onAppear { self.syncPads() }
+        .onAppear {
+            self.syncPads()
+            self.autoEnableMeterIfAuthorized()
+        }
         .onDisappear { self.bridge.setDrumMode(false) }
-        .onChange(of: recording.armed) { _ in self.syncPads() }
+        .onChange(of: recording.armed) { _ in
+            self.syncPads()
+            self.autoEnableMeterIfAuthorized()
+        }
     }
 
     /// The pads play drums only while a drum part is the one being recorded.
     private func syncPads() {
         bridge.setDrumMode(recording.armedPart?.isDrums == true)
+    }
+
+    /// Turns live Yamaha mixer meters on automatically when recording audio,
+    /// as long as macOS microphone permission is already granted (safe for headless CI).
+    private func autoEnableMeterIfAuthorized() {
+        guard recording.armedPart?.isDrums != true, !hub.meterOn else { return }
+        if AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+            hub.setMeter(on: true)
+        }
     }
 
     // MARK: Words
@@ -164,10 +180,14 @@ struct RecordView: View {
                     MeterBar(label: "L  Mic 1", level: hub.levels.left, clipping: hub.levels.clipLeft, active: hub.meterOn)
                     MeterBar(label: "R  Mic 2", level: hub.levels.right, clipping: hub.levels.clipRight, active: hub.meterOn)
                     StudioDivider()
-                    StudioCheckbox(
-                        title: "Show live mixer levels",
-                        isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) })
-                    )
+                    HStack(spacing: 8) {
+                        StudioCheckbox(
+                            title: "Live mixer levels",
+                            isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) })
+                        )
+                        Spacer(minLength: 4)
+                        gainHintBadge
+                    }
                 }
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
@@ -187,6 +207,36 @@ struct RecordView: View {
             Spacer(minLength: 0)
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var gainHintBadge: some View {
+        let peak = max(hub.levels.left, hub.levels.right)
+        let db = DeckMath.decibels(peak)
+        let clipping = hub.levels.clipLeft || hub.levels.clipRight
+        let text: String
+        let color: Color
+        if !hub.meterOn {
+            text = "Meters off"
+            color = Theme.faint
+        } else if clipping || db > -3 {
+            text = "Too hot — turn Gain down"
+            color = Theme.recordRed
+        } else if db > -26 {
+            text = "Good level"
+            color = Theme.good
+        } else if db > -55 {
+            text = "Quiet — turn Gain up"
+            color = Theme.warn
+        } else {
+            text = "Ready — sing or play to test"
+            color = Theme.dim
+        }
+        return HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(color)
+        }
     }
 
     // MARK: Parts and takes (click any part to arm it)
@@ -465,7 +515,7 @@ private struct RecordTransport: View {
                 .buttonStyle(PlainButtonStyle())
                 .disabled(!recording.canRecord)
                 .opacity(recording.canRecord ? 1 : 0.4)
-                .help(hub.isRecording ? "Stop and keep this take" : "Record from here, with a bar of run-up")
+                .help(hub.isRecording ? "Stop and keep this take (R)" : "Record from here with a bar of run-up (R)")
 
                 Button(action: { self.hub.restart(playing: false) }) {
                     Image(systemName: "backward.end.fill").font(.system(size: 13))
@@ -477,14 +527,14 @@ private struct RecordTransport: View {
                     Image(systemName: "gobackward.10").font(.system(size: 15))
                 }
                 .buttonStyle(RoundButtonStyle(size: 36))
-                .help("Back 10 seconds")
+                .help("Back 10 seconds (←)")
 
                 Button(action: { self.hub.togglePlay() }) {
                     Image(systemName: hub.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 16))
                 }
                 .buttonStyle(RoundButtonStyle(size: 42))
                 .disabled(!hub.canPlay && hub.extras.isEmpty)
-                .help(hub.isPlaying ? "Pause" : "Listen")
+                .help(hub.isPlaying ? "Pause (Space)" : "Listen (Space)")
 
                 VStack(spacing: 3) {
                     StudioSlider(

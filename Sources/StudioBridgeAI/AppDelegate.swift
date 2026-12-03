@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var window: NSWindow?
     private var showHideItem: NSMenuItem?
     private var keepOnTopItem: NSMenuItem?
+    private var keyMonitor: Any?
 
     private static let keepOnTopKey = "console.keepOnTop"
 
@@ -72,10 +73,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         bridge.link(splitter: splitter, hub: hub, teleprompter: prompter)
         splitter.importSetup(from: AppConfig.defaultURL.deletingLastPathComponent().appendingPathComponent("splitter-setup.json"))
         bridge.start()
+        installTransportShortcuts()
         showConsole()
     }
 
+    /// Hands-free keyboard shortcuts (Space = play/pause, R = record/stop, Left/Right = skip 10s).
+    /// Yields automatically whenever a text box or lyric editor has focus, or when tapping lyrics.
+    private func installTransportShortcuts() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self else { return event }
+            let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+            guard mods.isEmpty else { return event }
+            if let responder = self.window?.firstResponder, responder is NSTextView {
+                return event
+            }
+            if self.window?.attachedSheet != nil {
+                return event
+            }
+            switch event.keyCode {
+            case 49: // Space
+                if self.prompter.isTapping { return event }
+                if self.hub.canPlay || !self.hub.extras.isEmpty {
+                    self.hub.togglePlay()
+                    return nil
+                }
+            case 15: // R
+                if self.recording.canRecord {
+                    self.recording.toggleRecording()
+                    return nil
+                }
+            case 123: // Left arrow
+                if self.hub.duration > 0 {
+                    self.hub.skip(by: -10)
+                    return nil
+                }
+            case 124: // Right arrow
+                if self.hub.duration > 0 {
+                    self.hub.skip(by: 10)
+                    return nil
+                }
+            default:
+                break
+            }
+            return event
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
         coach.stop()
         chords.stop()
         session.flush()

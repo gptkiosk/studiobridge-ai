@@ -1,3 +1,4 @@
+import AppKit
 import StudioBridgeCore
 import SwiftUI
 
@@ -43,15 +44,20 @@ struct ConsoleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
+            HStack(spacing: 8) {
                 BrandLockup()
+                    .fixedSize(horizontal: true, vertical: false)
                 TabBar(selection: $tab)
-                Spacer(minLength: 8)
-                HStack(spacing: 6) {
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                HStack(spacing: 5) {
+                    SongSwitcher(session: session, onNewSong: { self.tab = .song })
                     StatusChip(label: "Piano", connected: midi.pianoName != nil,
                                hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
+                        .fixedSize(horizontal: true, vertical: false)
                     StatusChip(label: "Pads", connected: midi.padsName != nil,
                                hint: "Maschine Mikro MK3: connect by USB, in MIDI mode.")
+                        .fixedSize(horizontal: true, vertical: false)
                     Button(action: { self.showSettings = true }) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "gearshape.fill")
@@ -262,19 +268,20 @@ private struct TabBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 2) {
             ForEach(TabBar.tabs, id: \.0) { tab, title, symbol in
                 let active = (self.selection == tab)
                 Button(action: { self.selection = tab }) {
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Image(systemName: symbol)
-                            .font(.system(size: 11.5, weight: .semibold))
+                            .font(.system(size: 11, weight: .semibold))
                         Text(title)
-                            .font(.system(size: 12.5, weight: active ? .bold : .semibold))
+                            .font(.system(size: 12, weight: active ? .bold : .semibold))
+                            .lineLimit(1)
                     }
                     .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6.5)
+                    .padding(.horizontal, 8.5)
+                    .padding(.vertical, 6)
                     .background(
                         Group {
                             if active {
@@ -303,20 +310,66 @@ private struct StatusChip: View {
     let hint: String
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             Circle()
                 .fill(connected ? Theme.good : Theme.faint.opacity(0.6))
                 .frame(width: 7, height: 7)
                 .shadow(color: connected ? Theme.good.opacity(0.75) : .clear, radius: 4)
             Text(label)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundColor(connected ? Theme.ink : Theme.dim)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(Capsule().fill(Theme.surfaceWell))
         .overlay(Capsule().stroke(connected ? Theme.good.opacity(0.35) : Theme.stroke, lineWidth: 1))
         .help(connected ? "\(label): connected" : hint)
+    }
+}
+
+/// Compact header song switcher: jump between saved songs or open the Songs folder.
+private struct SongSwitcher: View {
+    @ObservedObject var session: SongSession
+    let onNewSong: () -> Void
+
+    private var currentTitle: String {
+        if let title = session.blueprint?.title, !title.isEmpty { return title }
+        if let folder = session.projectFolder { return folder.lastPathComponent }
+        return "Songs"
+    }
+
+    var body: some View {
+        let projects = session.savedProjects()
+        return Menu {
+            if projects.isEmpty {
+                Text("No saved songs yet")
+            } else {
+                ForEach(projects, id: \.self) { folder in
+                    let isCurrent = (self.session.projectFolder?.standardizedFileURL == folder.standardizedFileURL)
+                    Button(action: { self.session.openProject(at: folder) }) {
+                        Text(isCurrent ? "✓  \(folder.lastPathComponent)" : folder.lastPathComponent)
+                    }
+                }
+            }
+            Divider()
+            Button("Start a new song…") { self.onNewSong() }
+            Button("Show Songs folder in Finder") {
+                NSWorkspace.shared.open(self.session.projectsRoot)
+            }
+        } label: {
+            Text(currentTitle)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(Theme.accentGold)
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .menuStyle(BorderlessButtonMenuStyle())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4.5)
+        .frame(maxWidth: 118)
+        .background(Capsule().fill(Theme.surfaceWell))
+        .overlay(Capsule().stroke(Theme.accent.opacity(0.35), lineWidth: 1))
+        .help("Switch between your saved songs")
     }
 }
 

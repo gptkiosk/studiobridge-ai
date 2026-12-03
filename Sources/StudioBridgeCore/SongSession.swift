@@ -89,14 +89,50 @@ public final class SongSession: ObservableObject {
     public func restore() {
         guard !settings.lastProject.isEmpty else { return }
         let folder = URL(fileURLWithPath: settings.lastProject, isDirectory: true)
-        guard let saved = ProjectStore.load(folder) else { return }
+        openProject(at: folder, persist: false)
+    }
+
+    /// Root folder where all song project folders live.
+    public var projectsRoot: URL {
+        return root
+    }
+
+    /// Lists all saved song project folders, most recently modified first.
+    public func savedProjects() -> [URL] {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        let valid = items.filter { url in
+            let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            return isDir && ProjectStore.load(url) != nil
+        }
+        return valid.sorted { lhs, rhs in
+            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return lDate > rDate
+        }
+    }
+
+    /// Opens an existing saved song folder and applies its blueprint, lyrics, and singing guide.
+    @discardableResult
+    public func openProject(at folder: URL, persist: Bool = true) -> Bool {
+        flush()
+        guard let saved = ProjectStore.load(folder) else { return false }
         projectFolder = folder          // before the lyrics, so their saved timings can be found
         blueprint = saved.blueprint
         lyrics = saved.lyrics
         theme = saved.blueprint.theme ?? ""
-        projectFolder = folder
         guide = ProjectStore.loadGuide(in: folder)
+        if persist {
+            settings.lastProject = folder.path
+            onSettingsChanged?(settings)
+        }
         onBlueprint?(saved.blueprint)
+        return true
     }
 
     public var isWorking: Bool {

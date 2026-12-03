@@ -375,20 +375,20 @@ struct PracticeTransport: View {
                     Image(systemName: "gobackward.10").font(.system(size: 15))
                 }
                 .buttonStyle(RoundButtonStyle(size: 36))
-                .help("Back 10 seconds")
+                .help("Back 10 seconds (←)")
 
                 Button(action: { self.hub.togglePlay() }) {
                     Image(systemName: hub.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 19))
                 }
                 .buttonStyle(RoundButtonStyle(size: 48, prominent: true))
                 .disabled(!hub.canPlay)
-                .help(hub.isPlaying ? "Pause" : "Play")
+                .help(hub.isPlaying ? "Pause (Space)" : "Play (Space)")
 
                 Button(action: { self.hub.skip(by: 10) }) {
                     Image(systemName: "goforward.10").font(.system(size: 15))
                 }
                 .buttonStyle(RoundButtonStyle(size: 36))
-                .help("Forward 10 seconds")
+                .help("Forward 10 seconds (→)")
 
                 VStack(spacing: 3) {
                     StudioSlider(
