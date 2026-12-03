@@ -74,6 +74,7 @@ screen that crashes or renders empty. Re-run it and commit the result when the i
 
 ## Trying a build on the studio Mac
 
-Copy `build/StudioBridge AI.app` to the Mac and open it. When a change touches hardware, audio
+Copy `build/StudioBridge AI.app` to the Mac and open it; the exact commands and what can be
+checked remotely are in the [agent handoff](AGENT-HANDOFF.md). When a change touches hardware, audio
 or a paid service, say in the [verification log](STATUS.md) what was checked and where; a
 passing test run is not evidence that it sounds right.

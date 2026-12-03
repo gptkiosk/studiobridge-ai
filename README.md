@@ -60,7 +60,8 @@ third-party dependencies; the splitter service is a separate Python program.
 swift test        # unit tests
 ```
 
-The app is ad-hoc signed and not notarized: on another Mac, open it the first time with
+The app is signed with the keychain's code signing identity when there is one (otherwise
+ad-hoc) and is not notarized: downloaded to another Mac, open it the first time with
 right-click, then Open. See [development](docs/DEVELOPMENT.md) for details.
 
 ## Documentation
@@ -70,10 +71,14 @@ right-click, then Open. See [development](docs/DEVELOPMENT.md) for details.
 - [Splitter service](docs/SPLITTER.md): installing and running the stem and timing service
 - [Development](docs/DEVELOPMENT.md): building, testing, CI, code rules
 - [Verification log](docs/STATUS.md): what has been checked, where and when
+- [Agent handoff](docs/AGENT-HANDOFF.md): for an agent working on the interface, icon and look;
+  includes deploying to and testing on the studio Mac
 
 ## Status
 
 All five planned phases are built. The full chain (song idea, generated song, split, timed
 lyrics, practice through the mixer with pads and piano connected) has been run on the target
 MacBook Pro. Not yet tried: mapping the pads inside Ableton Live and dragging files into it,
-and running on macOS 11 to 13. The [verification log](docs/STATUS.md) has the detail.
+and running on macOS 11 to 13. The Record and Learn tabs, pad drums and export are built and
+unit tested but have not yet been used on that Mac. The [verification log](docs/STATUS.md) has
+the detail.
