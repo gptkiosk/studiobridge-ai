@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Universal macOS 11+ (Intel &amp; Apple Silicon) · Pure Swift &amp; SwiftUI · Zero third-party dependencies
+  Universal macOS 11+ (Intel &amp; Apple Silicon) · Pure Swift &amp; SwiftUI · Open Source (MIT) · Zero third-party dependencies
 </p>
 
 ![StudioBridge AI — Sing view with synchronized lyrics, singing guide, and Warm Analog Studio transport](docs/screenshots/practice.png)
