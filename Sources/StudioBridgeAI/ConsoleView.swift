@@ -38,25 +38,22 @@ struct ConsoleView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 16) {
-                HStack(spacing: 8) {
-                    Image(systemName: "waveform.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundColor(Theme.accent)
-                    Text("StudioBridge")
-                        .font(.system(size: 19, weight: .heavy, design: .rounded))
-                }
+            HStack(spacing: 14) {
+                BrandLockup()
                 TabBar(selection: $tab)
-                Spacer()
-                StatusChip(label: "Piano", connected: midi.pianoName != nil,
-                           hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
-                StatusChip(label: "Pads", connected: midi.padsName != nil,
-                           hint: "Maschine Mikro MK3: connect by USB, in MIDI mode.")
+                Spacer(minLength: 8)
+                HStack(spacing: 6) {
+                    StatusChip(label: "Piano", connected: midi.pianoName != nil,
+                               hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
+                    StatusChip(label: "Pads", connected: midi.padsName != nil,
+                               hint: "Maschine Mikro MK3: connect by USB, in MIDI mode.")
+                }
             }
 
             if let error = midi.startupError {
                 Text(error)
-                    .foregroundColor(.red)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(Theme.recordRed)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
@@ -66,31 +63,39 @@ struct ConsoleView: View {
             // The keyboard guide matters while playing; the writing tabs need the room instead.
             if tab == .deck || tab == .hardware {
                 Card {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            Text("Keyboard").font(.headline)
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("Keyboard")
+                                .font(.system(size: 13.5, weight: .bold))
+                                .foregroundColor(Theme.ink)
                             Text("dots mark the notes of " + bridge.config.key.title)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(Theme.dim)
+                            Spacer()
                         }
                         PianoStripView(
                             held: bridge.heldKeys,
                             key: bridge.config.key,
                             splitNote: bridge.config.split.enabled ? bridge.config.split.splitNote : nil
                         )
-                        .frame(height: 56)
+                        .frame(height: 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.black.opacity(0.5), lineWidth: 1)
+                        )
                     }
                 }
             }
         }
         .padding(.horizontal, 18)
         .padding(.bottom, 16)
-        .padding(.top, 6)                       // the title bar area above is part of the backdrop
+        .padding(.top, 8)
         .frame(minWidth: 900, minHeight: 660)
         .background(Theme.background.edgesIgnoringSafeArea(.all))
         .buttonStyle(SoftButtonStyle())
         .accentColor(Theme.accent)
-        .foregroundColor(.white)
+        .foregroundColor(Theme.ink)
     }
 
     private var content: some View {
@@ -117,22 +122,26 @@ struct ConsoleView: View {
             Card {
                 PadDeckView(bridge: bridge)
             }
-            .frame(width: 400)
+            .frame(width: 404)
 
             VStack(spacing: 12) {
                 Card {
                     KeyboardSettingsView(bridge: bridge)
                 }
                 Card {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Ports for Ableton Live").font(.headline)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Ports for Ableton Live")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundColor(Theme.ink)
                         PortRow(name: midi.config.keysPortName, use: "turn on Track")
                         PortRow(name: midi.config.controlPortName, use: "turn on Remote")
                     }
                 }
                 Card {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("MIDI monitor").font(.headline)
+                        Text("MIDI monitor")
+                            .font(.system(size: 13.5, weight: .bold))
+                            .foregroundColor(Theme.ink)
                         MonitorList(events: midi.events)
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -151,21 +160,31 @@ struct Card<Content: View>: View {
 
     var body: some View {
         content
-            .padding(12)
+            .padding(14)
             .frame(maxWidth: .infinity, alignment: .topLeading)
-            .padding(2)
             .background(
-                RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
-                    .fill(Theme.surface)
+                ZStack {
+                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                        .fill(Theme.surface)
+                    RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                gradient: Gradient(colors: [Theme.topHighlight, Color.clear]),
+                                startPoint: .top,
+                                endPoint: UnitPoint(x: 0.5, y: 0.25)
+                            )
+                        )
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.corner, style: .continuous)
                     .stroke(Theme.stroke, lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.22), radius: 6, x: 0, y: 2)
     }
 }
 
-/// The four screens, as pills with icons.
+/// The six screens, as tactile pills in a recessed studio bar.
 private struct TabBar: View {
     @Binding var selection: ConsoleView.ConsoleTab
 
@@ -179,20 +198,25 @@ private struct TabBar: View {
     ]
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             ForEach(TabBar.tabs, id: \.0) { tab, title, symbol in
+                let active = (self.selection == tab)
                 Button(action: { self.selection = tab }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
-                        Text(title).font(.system(size: 13, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Image(systemName: symbol)
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text(title)
+                            .font(.system(size: 12.5, weight: active ? .bold : .semibold))
                     }
-                    .foregroundColor(self.selection == tab ? .white : Theme.dim)
+                    .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6.5)
                     .background(
                         Group {
-                            if self.selection == tab {
-                                Capsule().fill(Theme.accentGradient)
+                            if active {
+                                Capsule()
+                                    .fill(Theme.accentGradient)
+                                    .shadow(color: Theme.accent.opacity(0.32), radius: 6, x: 0, y: 1)
                             } else {
                                 Capsule().fill(Color.clear)
                             }
@@ -204,7 +228,7 @@ private struct TabBar: View {
             }
         }
         .padding(4)
-        .background(Capsule().fill(Theme.surface))
+        .background(Capsule().fill(Theme.surfaceWell))
         .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
     }
 }
@@ -215,16 +239,19 @@ private struct StatusChip: View {
     let hint: String
 
     var body: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 6) {
             Circle()
-                .fill(connected ? Theme.good : Theme.faint)
-                .frame(width: 8, height: 8)
-            Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(connected ? .white : Theme.dim)
+                .fill(connected ? Theme.good : Theme.faint.opacity(0.6))
+                .frame(width: 7, height: 7)
+                .shadow(color: connected ? Theme.good.opacity(0.75) : .clear, radius: 4)
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundColor(connected ? Theme.ink : Theme.dim)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(Capsule().fill(Theme.surface))
-        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+        .background(Capsule().fill(Theme.surfaceWell))
+        .overlay(Capsule().stroke(connected ? Theme.good.opacity(0.35) : Theme.stroke, lineWidth: 1))
         .help(connected ? "\(label): connected" : hint)
     }
 }
@@ -234,10 +261,16 @@ private struct PortRow: View {
     let use: String
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "arrow.right.circle.fill").foregroundColor(.accentColor)
-            Text(name).font(.system(size: 12, design: .monospaced))
-            Text(use).font(.caption).foregroundColor(.secondary)
+        HStack(spacing: 7) {
+            Image(systemName: "arrow.right.circle.fill")
+                .font(.system(size: 12))
+                .foregroundColor(Theme.accentGold)
+            Text(name)
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                .foregroundColor(Theme.ink)
+            Text(use)
+                .font(.system(size: 11.5))
+                .foregroundColor(Theme.dim)
         }
     }
 }
@@ -246,54 +279,85 @@ private struct PortRow: View {
 private struct KeyboardSettingsView: View {
     @ObservedObject var bridge: BridgeController
 
+    private var rootOptions: [StudioDropdown<Int>.Option] {
+        return (0..<12).map { StudioDropdown.Option(value: $0, label: MusicalKey.rootNames[$0]) }
+    }
+
+    private var scaleOptions: [StudioDropdown<ScaleKind>.Option] {
+        return ScaleKind.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+    }
+
     var body: some View {
         let split = bridge.config.split
-        return VStack(alignment: .leading, spacing: 8) {
-            Toggle(isOn: binding(\.enabled)) {
-                Text("Split the keyboard").font(.headline)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                StudioCheckbox(title: "Split the keyboard", isOn: binding(\.enabled), bold: true)
+                Spacer()
+                StudioStepper(
+                    value: Binding(
+                        get: { Int(self.bridge.config.split.splitNote) },
+                        set: { newValue in
+                            var updated = self.bridge.config.split
+                            updated.splitNote = UInt8(clamping: newValue)
+                            self.bridge.setSplit(updated)
+                        }
+                    ),
+                    range: 36...84,
+                    label: "Split at \(MIDINote.name(split.splitNote))"
+                )
+                .disabled(!split.enabled)
             }
-            Stepper(value: binding(\.splitNote), in: 36...84) {
-                Text("Split at \(MIDINote.name(split.splitNote))")
-            }
-            .disabled(!split.enabled)
-            HStack(spacing: 16) {
-                Stepper(value: binding(\.lowerOctave), in: -2...2) {
-                    Text("Left hand \(octaveText(split.lowerOctave))  (ch \(split.lowerChannel))")
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Text("Left hand")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.dim)
+                    StudioStepper(
+                        value: binding(\.lowerOctave),
+                        range: -2...2,
+                        label: "\(octaveText(split.lowerOctave)) · ch \(split.lowerChannel)"
+                    )
                 }
-                Stepper(value: binding(\.upperOctave), in: -2...2) {
-                    Text("Right hand \(octaveText(split.upperOctave))  (ch \(split.upperChannel))")
+                HStack(spacing: 6) {
+                    Text("Right hand")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.dim)
+                    StudioStepper(
+                        value: binding(\.upperOctave),
+                        range: -2...2,
+                        label: "\(octaveText(split.upperOctave)) · ch \(split.upperChannel)"
+                    )
                 }
             }
             .disabled(!split.enabled)
             HStack(spacing: 8) {
                 Text("Song key")
-                Picker("", selection: Binding(
-                    get: { self.bridge.config.key.root },
-                    set: { self.bridge.setKey(MusicalKey(root: $0, scale: self.bridge.config.key.scale)) }
-                )) {
-                    ForEach(0..<12, id: \.self) { index in
-                        Text(MusicalKey.rootNames[index]).tag(index)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 64)
-                Picker("", selection: Binding(
-                    get: { self.bridge.config.key.scale },
-                    set: { self.bridge.setKey(MusicalKey(root: self.bridge.config.key.root, scale: $0)) }
-                )) {
-                    ForEach(ScaleKind.allCases, id: \.self) { scale in
-                        Text(scale.title).tag(scale)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 160)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(Theme.dim)
+                StudioDropdown(
+                    selection: Binding(
+                        get: { self.bridge.config.key.root },
+                        set: { self.bridge.setKey(MusicalKey(root: $0, scale: self.bridge.config.key.scale)) }
+                    ),
+                    options: rootOptions
+                )
+                .frame(width: 72)
+                StudioDropdown(
+                    selection: Binding(
+                        get: { self.bridge.config.key.scale },
+                        set: { self.bridge.setKey(MusicalKey(root: self.bridge.config.key.root, scale: $0)) }
+                    ),
+                    options: scaleOptions
+                )
+                .frame(width: 165)
+                Spacer()
             }
         }
     }
 
     private func octaveText(_ octave: Int) -> String {
-        if octave == 0 { return "octave 0" }
-        return "octave " + (octave > 0 ? "+\(octave)" : "\(octave)")
+        if octave == 0 { return "0 oct" }
+        return (octave > 0 ? "+\(octave)" : "\(octave)") + " oct"
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<SplitSettings, Value>) -> Binding<Value> {
@@ -314,20 +378,21 @@ private struct MonitorList: View {
     var body: some View {
         if events.isEmpty {
             Text("Play a key or hit a pad. Messages show up here.")
-                .font(.caption)
-                .foregroundColor(.secondary)
+                .font(.system(size: 12))
+                .foregroundColor(Theme.faint)
         } else {
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         ForEach(events) { event in
                             HStack(spacing: 8) {
                                 Text(event.role == .piano ? "KEYS" : "PADS")
-                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(event.role == .piano ? .blue : .orange)
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(event.role == .piano ? Theme.yamahaBlue : Theme.accentGold)
                                     .frame(width: 36, alignment: .leading)
                                 Text(event.text)
                                     .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(Theme.ink)
                             }
                             .id(event.id)
                         }

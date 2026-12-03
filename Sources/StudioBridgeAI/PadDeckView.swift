@@ -1,7 +1,8 @@
 import StudioBridgeCore
 import SwiftUI
 
-/// The 4x4 pad grid, laid out like the Maschine itself: pad 1 bottom-left, pad 16 top-right.
+/// The 4x4 pad grid, laid out like the Maschine Mikro MK3 itself:
+/// pad 1 bottom-left, pad 16 top-right, with warm translucent silicone pads lit from the centre.
 struct PadDeckView: View {
     @ObservedObject var bridge: BridgeController
 
@@ -13,8 +14,16 @@ struct PadDeckView: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Pads").font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Maschine Pads")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                Spacer()
+                Text("4 × 4")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(Theme.faint)
+            }
             VStack(spacing: 7) {
                 ForEach(PadDeckView.rows, id: \.self) { row in
                     HStack(spacing: 7) {
@@ -33,7 +42,8 @@ struct PadDeckView: View {
                 }
             }
             .padding(10)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.55)))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceWell))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
             learnRow
         }
     }
@@ -42,14 +52,14 @@ struct PadDeckView: View {
         HStack(spacing: 8) {
             if let pad = bridge.learningPad {
                 Text("Press pad \(pad + 1) of 16 on the Maschine")
-                    .font(.subheadline)
-                    .foregroundColor(.orange)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Theme.warn)
                 Spacer()
                 Button("Cancel") { self.bridge.cancelLearning() }
             } else {
                 Text("Pads not matching? Teach the app your layout.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Learn pads") { self.bridge.startLearning() }
@@ -77,35 +87,42 @@ private struct PadCell: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
+            // Warm cream-silicone pad base, matching the real Maschine Mikro MK3
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(Color(red: 0.90, green: 0.87, blue: 0.83))
-            // The light under the pad: soft at rest, bright when the pad is on or held.
+                .fill(Color(red: 0.91, green: 0.87, blue: 0.81))
+            // Centre-lit hardware LED glow
             RoundedRectangle(cornerRadius: 5, style: .continuous)
                 .fill(RadialGradient(
-                    gradient: Gradient(colors: [color.opacity(isPressed ? 1.0 : (isOn ? 0.9 : 0.5)), color.opacity(isPressed ? 0.55 : 0.0)]),
-                    center: .center, startRadius: 2, endRadius: isPressed || isOn ? 70 : 46
+                    gradient: Gradient(colors: [
+                        color.opacity(isPressed ? 0.98 : (isOn ? 0.88 : 0.48)),
+                        color.opacity(isPressed ? 0.55 : 0.04),
+                    ]),
+                    center: .center, startRadius: 2, endRadius: isPressed || isOn ? 68 : 44
                 ))
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .stroke(isLearnTarget ? Theme.warn : (isOn ? Color.white : Color.black.opacity(0.35)), lineWidth: isOn || isLearnTarget ? 3 : 1)
-            (Text("\(number)  ").font(.system(size: 11, weight: .heavy)) + Text(action.title).font(.system(size: 11, weight: .semibold)))
-                .foregroundColor(Color.black.opacity(0.78))
+                .stroke(
+                    isLearnTarget ? Theme.warn : (isOn ? Color.white : Color.black.opacity(0.38)),
+                    lineWidth: isOn || isLearnTarget ? 2.5 : 1
+                )
+            (Text("\(number)  ").font(.system(size: 10.5, weight: .heavy)) + Text(action.title).font(.system(size: 10.5, weight: .semibold)))
+                .foregroundColor(Color(red: 0.12, green: 0.10, blue: 0.08).opacity(0.84))
                 .lineLimit(2)
                 .minimumScaleFactor(0.8)
-                .padding(.horizontal, 7)
-                .padding(.top, 6)
+                .padding(.horizontal, 6)
+                .padding(.top, 5)
         }
-        .frame(height: 76)
-        .opacity(isDimmed ? 0.35 : 1)
+        .frame(height: 75)
+        .opacity(isDimmed ? 0.32 : 1)
         .contentShape(Rectangle())
         .help(helpText)
     }
 
     private var color: Color {
         switch action.group {
-        case .transport: return Color(red: 0.20, green: 0.78, blue: 0.42)
-        case .inputs: return Color(red: 1.00, green: 0.55, blue: 0.16)
-        case .console: return Theme.accent
-        case .scenes: return Color(red: 0.22, green: 0.58, blue: 1.00)
+        case .transport: return Theme.good
+        case .inputs: return Theme.accent
+        case .console: return Theme.accentGold
+        case .scenes: return Theme.yamahaBlue
         }
     }
 

@@ -13,6 +13,10 @@ struct LyricsView: View {
     /// The line whose guide melody is playing.
     @State private var playingLine: Int?
 
+    private var voiceOptions: [StudioDropdown<VoiceRange>.Option] {
+        return VoiceRange.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             PracticeTransport(hub: hub, clock: hub.clock)
@@ -30,6 +34,7 @@ struct LyricsView: View {
                                 .foregroundColor(Theme.dim)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
+                        StudioDivider()
                         lines
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
@@ -41,7 +46,7 @@ struct LyricsView: View {
     // MARK: Toolbar
 
     private var toolbar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Button(action: { self.showEditor.toggle() }) {
                     HStack(spacing: 5) {
@@ -51,13 +56,11 @@ struct LyricsView: View {
                 }
                 sectionPills
                 Spacer(minLength: 0)
-                Picker("", selection: Binding(get: { self.session.voice }, set: { self.session.setVoice($0) })) {
-                    ForEach(VoiceRange.allCases, id: \.self) { range in
-                        Text(range.title).tag(range)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 130)
+                StudioDropdown(
+                    selection: Binding(get: { self.session.voice }, set: { self.session.setVoice($0) }),
+                    options: voiceOptions
+                )
+                .frame(width: 138)
                 Button(session.guide == nil ? "How do I sing it?" : "Redo singing guide") {
                     self.session.createSingingGuide()
                 }
@@ -81,7 +84,7 @@ struct LyricsView: View {
                     Button(action: { self.prompter.tap(at: self.hub.clock.position) }) {
                         HStack(spacing: 6) {
                             Image(systemName: "hand.tap.fill")
-                            Text("Next line starts now").font(.system(size: 13, weight: .semibold))
+                            Text("Next line starts now").font(.system(size: 13, weight: .bold))
                         }
                     }
                     .buttonStyle(PrimaryButtonStyle())
@@ -92,11 +95,11 @@ struct LyricsView: View {
                     Button("Cancel") { self.prompter.cancelTapping() }
                 }
             } else if hub.duration > 0 {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Image(systemName: prompter.hasTimings ? "checkmark.circle.fill" : "metronome")
                         .foregroundColor(prompter.hasTimings ? Theme.good : Theme.dim)
-                    Text(prompter.hasTimings ? "Lines are timed to this song" : "Lines are spread evenly")
-                        .font(.system(size: 12))
+                    Text(prompter.hasTimings ? "Timed to song" : "Spread evenly")
+                        .font(.system(size: 12, weight: .medium))
                         .foregroundColor(Theme.dim)
                     Button(action: {
                         if let vocal = self.hub.files[StemKind.vocals.rawValue] ?? self.hub.files[StemKind.backing.rawValue] {
@@ -105,6 +108,7 @@ struct LyricsView: View {
                     }) {
                         HStack(spacing: 5) {
                             Image(systemName: "wand.and.stars")
+                                .foregroundColor(Theme.accentGold)
                             Text(prompter.hasTimings ? "Retime automatically" : "Time automatically")
                         }
                     }
@@ -122,9 +126,11 @@ struct LyricsView: View {
                     } else {
                         Button("Singing starts here") { self.prompter.setStartOffset(self.hub.clock.position) }
                             .help("Marks where the first line comes in")
-                        Stepper(value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }), in: 1...32) {
-                            Text("\(prompter.beatsPerLine) beats a line").font(.system(size: 12))
-                        }
+                        StudioStepper(
+                            value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }),
+                            range: 1...32,
+                            label: "\(prompter.beatsPerLine) beats/line"
+                        )
                     }
                 }
             } else {
@@ -137,11 +143,13 @@ struct LyricsView: View {
                     }
                     .disabled(prompter.sheet.lines.isEmpty)
                     .help("Pad 4 does the same")
-                    Stepper(value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }), in: 1...32) {
-                        Text("\(prompter.beatsPerLine) beats a line at \(hub.bpm) BPM").font(.system(size: 12))
-                    }
+                    StudioStepper(
+                        value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }),
+                        range: 1...32,
+                        label: "\(prompter.beatsPerLine) beats/line · \(hub.bpm) BPM"
+                    )
                     Text("Load a song on the Mix tab to have the words follow the music.")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundColor(Theme.faint)
                 }
             }
@@ -168,21 +176,23 @@ struct LyricsView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(prompter.sheet.sections) { section in
+                    let active = self.isCurrent(section)
                     Button(action: { self.jump(to: section) }) {
                         Text(section.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
+                            .font(.system(size: 12, weight: active ? .bold : .semibold))
+                            .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
                             .padding(.horizontal, 11)
                             .padding(.vertical, 5)
                             .background(
                                 Group {
-                                    if self.isCurrent(section) {
-                                        Capsule().fill(Theme.accentGradient)
+                                    if active {
+                                        Capsule().fill(Theme.warmBarGradient)
                                     } else {
-                                        Capsule().fill(Theme.surfaceRaised)
+                                        Capsule().fill(Theme.surfaceWell)
                                     }
                                 }
                             )
+                            .overlay(Capsule().stroke(active ? Color.clear : Theme.stroke, lineWidth: 1))
                     }
                     .buttonStyle(PlainButtonStyle())
                     .disabled(section.firstLine == nil)
@@ -217,10 +227,11 @@ struct LyricsView: View {
     private var lines: some View {
         Group {
             if prompter.sheet.lines.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "music.mic").font(.system(size: 34)).foregroundColor(Theme.faint)
-                    Text("No lyrics yet").font(.system(size: 17, weight: .semibold))
+                VStack(spacing: 10) {
+                    Image(systemName: "music.mic").font(.system(size: 36)).foregroundColor(Theme.accent.opacity(0.45))
+                    Text("No lyrics yet").font(.system(size: 17, weight: .bold)).foregroundColor(Theme.ink)
                     Text("Create a song idea on the Create tab, or press Edit lyrics and type your own.")
+                        .font(.system(size: 13))
                         .foregroundColor(Theme.dim)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -233,7 +244,7 @@ struct LyricsView: View {
                                     .id(line.id)
                             }
                         }
-                        .padding(.top, 30)
+                        .padding(.top, 18)
                         .padding(.bottom, 260)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -254,15 +265,15 @@ struct LyricsView: View {
         return VStack(alignment: .leading, spacing: 5) {
             if prompter.sheet.sections[line.section].firstLine == line.id {
                 Text(prompter.sheet.sections[line.section].name.uppercased())
-                    .font(.system(size: 11, weight: .heavy))
-                    .tracking(1.5)
-                    .foregroundColor(Theme.accent)
-                    .padding(.top, 14)
+                    .font(.system(size: 10.5, weight: .heavy))
+                    .tracking(1.6)
+                    .foregroundColor(Theme.accentGold)
+                    .padding(.top, 12)
             }
             Text(line.text)
-                .font(.system(size: isCurrent ? 36 : 25, weight: isCurrent ? .heavy : .semibold, design: .rounded))
-                .foregroundColor(isCurrent ? .white : (isPast ? Theme.faint : Theme.dim))
-                .shadow(color: isCurrent ? Theme.accent.opacity(0.75) : .clear, radius: 14)
+                .font(.system(size: isCurrent ? 36 : 24, weight: isCurrent ? .heavy : .semibold, design: .rounded))
+                .foregroundColor(isCurrent ? Theme.ink : (isPast ? Theme.faint : Theme.dim))
+                .shadow(color: isCurrent ? Theme.accent.opacity(0.45) : .clear, radius: 14)
                 .fixedSize(horizontal: false, vertical: true)
                 .animation(.easeInOut(duration: 0.3), value: isCurrent)
             guidance(for: line, emphasised: isCurrent)
@@ -288,11 +299,11 @@ struct LyricsView: View {
                                 .font(.system(size: 16))
                         }
                         .buttonStyle(PlainButtonStyle())
-                        .foregroundColor(Theme.accent)
+                        .foregroundColor(Theme.accentGold)
                         .help("Hear this line's guide melody")
                         Text(entry.noteNames)
                             .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundColor(Theme.accent)
+                            .foregroundColor(Theme.accentGold)
                     }
                     Text(entry.cue)
                         .font(.system(size: 13))
@@ -300,7 +311,7 @@ struct LyricsView: View {
                         .foregroundColor(Theme.warn)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .opacity(emphasised ? 1 : 0.6)
+                .opacity(emphasised ? 1 : 0.62)
             }
         }
     }
@@ -319,18 +330,21 @@ struct LyricsView: View {
     private var editor: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Edit lyrics").font(.headline)
+                Text("Edit lyrics")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(Theme.ink)
                 TextEditor(text: Binding(get: { self.session.lyrics }, set: { self.session.setLyrics($0) }))
                     .font(.system(size: 13))
                     .frame(maxHeight: .infinity)
-                TextField("What is the song about? (optional)", text: $session.theme)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                StudioTextField(placeholder: "What is the song about? (optional)", text: $session.theme)
                 Button("Write new lyrics") { self.session.writeNewLyrics() }
                     .disabled(session.isWorking || !session.hasKey || session.blueprint == nil)
                     .help("Replaces all the words, keeping the music. The old lyrics are saved beside the song.")
                 Text("Start a section with a line like [Verse 1] or [Chorus]. Right-click a line on the right to have the AI rewrite it.")
-                    .font(.caption)
-                    .foregroundColor(Theme.dim)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Theme.faint)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxHeight: .infinity)
@@ -344,35 +358,42 @@ struct PracticeTransport: View {
     @ObservedObject var clock: PlaybackClock
     @State private var scrub: Double?
 
+    private var modeItems: [StudioSegmented<KaraokeMode>.Item] {
+        return KaraokeMode.allCases.map { StudioSegmented.Item($0, $0.title) }
+    }
+
     var body: some View {
         Card {
             HStack(spacing: 12) {
                 Button(action: { self.hub.restart(playing: self.hub.isPlaying) }) {
-                    Image(systemName: "backward.end.fill").font(.system(size: 14))
+                    Image(systemName: "backward.end.fill").font(.system(size: 13))
                 }
-                .buttonStyle(RoundButtonStyle())
+                .buttonStyle(RoundButtonStyle(size: 36))
                 .help("Start over")
+
                 Button(action: { self.hub.skip(by: -10) }) {
-                    Image(systemName: "gobackward.10").font(.system(size: 16))
+                    Image(systemName: "gobackward.10").font(.system(size: 15))
                 }
-                .buttonStyle(RoundButtonStyle())
+                .buttonStyle(RoundButtonStyle(size: 36))
                 .help("Back 10 seconds")
+
                 Button(action: { self.hub.togglePlay() }) {
-                    Image(systemName: hub.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 20))
+                    Image(systemName: hub.isPlaying ? "pause.fill" : "play.fill").font(.system(size: 19))
                 }
-                .buttonStyle(RoundButtonStyle(size: 52, prominent: true))
+                .buttonStyle(RoundButtonStyle(size: 48, prominent: true))
                 .disabled(!hub.canPlay)
                 .help(hub.isPlaying ? "Pause" : "Play")
+
                 Button(action: { self.hub.skip(by: 10) }) {
-                    Image(systemName: "goforward.10").font(.system(size: 16))
+                    Image(systemName: "goforward.10").font(.system(size: 15))
                 }
-                .buttonStyle(RoundButtonStyle())
+                .buttonStyle(RoundButtonStyle(size: 36))
                 .help("Forward 10 seconds")
 
-                VStack(spacing: 2) {
-                    Slider(
+                VStack(spacing: 3) {
+                    StudioSlider(
                         value: Binding(get: { self.scrub ?? self.clock.position }, set: { self.scrub = $0 }),
-                        in: 0...max(hub.duration, 1),
+                        range: 0...max(hub.duration, 1),
                         onEditingChanged: { editing in
                             if !editing, let target = self.scrub {
                                 self.hub.seek(to: target)
@@ -385,25 +406,23 @@ struct PracticeTransport: View {
                         Spacer()
                         Text(DeckMath.timeText(hub.duration))
                     }
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                     .foregroundColor(Theme.dim)
                 }
                 .disabled(hub.duration == 0)
 
-                Picker("", selection: Binding(get: { self.hub.mode }, set: { self.hub.setMode($0) })) {
-                    ForEach(KaraokeMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-                .pickerStyle(SegmentedPickerStyle())
-                .labelsHidden()
-                .frame(width: 230)
+                StudioSegmented(
+                    selection: Binding(get: { self.hub.mode }, set: { self.hub.setMode($0) }),
+                    items: modeItems
+                )
+                .frame(width: 240)
                 .help("How loud the guide singer is")
 
-                Stepper(value: Binding(get: { self.hub.pitch }, set: { self.hub.setPitch($0) }), in: -6...6) {
-                    Text("Key " + (hub.pitch == 0 ? "0" : (hub.pitch > 0 ? "+\(hub.pitch)" : "\(hub.pitch)")))
-                        .font(.system(size: 12, design: .monospaced))
-                }
+                StudioStepper(
+                    value: Binding(get: { self.hub.pitch }, set: { self.hub.setPitch($0) }),
+                    range: -6...6,
+                    label: "Key " + (hub.pitch == 0 ? "0" : (hub.pitch > 0 ? "+\(hub.pitch)" : "\(hub.pitch)"))
+                )
                 .help("Move the song's key up or down to suit your voice")
             }
         }

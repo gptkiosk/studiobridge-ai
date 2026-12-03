@@ -3,7 +3,7 @@ import StudioBridgeCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The karaoke deck: transport, vocal mode, key shift, the four slots, and the mic meter.
+/// The karaoke deck: transport, vocal mode, key shift, the three audio slots, metronome, and mixer I/O.
 struct DeckView: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
@@ -13,13 +13,13 @@ struct DeckView: View {
             PracticeTransport(hub: hub, clock: hub.clock)
 
             Card {
-                VStack(spacing: 8) {
+                VStack(spacing: 9) {
                     ForEach(0..<AudioHub.audioSlots, id: \.self) { slot in
                         StemRow(hub: self.hub, slot: slot)
                     }
-                    Divider()
+                    StudioDivider()
                     SplitRow(hub: hub, splitter: splitter)
-                    Divider()
+                    StudioDivider()
                     MetronomeRow(hub: hub)
                 }
             }
@@ -30,12 +30,11 @@ struct DeckView: View {
 
             if let message = hub.message {
                 HStack {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
-                    Text(message).fixedSize(horizontal: false, vertical: true)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundColor(Theme.warn)
+                    Text(message).font(.system(size: 12.5)).foregroundColor(Theme.ink).fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("Dismiss") { self.hub.message = nil }
                 }
-                .font(.subheadline)
             }
             Spacer(minLength: 0)
         }
@@ -48,7 +47,7 @@ private struct StemRow: View {
     @State private var isTargeted = false
 
     var body: some View {
-        return VStack(spacing: 5) {
+        return VStack(spacing: 6) {
             mainRow
             if !hub.layers[slot].isEmpty { layerChips }
         }
@@ -59,19 +58,25 @@ private struct StemRow: View {
         return HStack(spacing: 10) {
             Text(StemKind(rawValue: slot)?.title ?? "")
                 .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(Theme.ink)
                 .frame(width: 130, alignment: .leading)
             fileArea
-            ToggleChip(label: "M", isOn: state.muted, color: .red, help: "Mute") {
+            ToggleChip(label: "M", isOn: state.muted, color: Theme.recordRed, help: "Mute") {
                 self.hub.setMuted(!state.muted, slot: self.slot)
             }
-            ToggleChip(label: "S", isOn: state.solo, color: .yellow, help: "Solo") {
+            ToggleChip(label: "S", isOn: state.solo, color: Theme.accentGold, help: "Solo") {
                 self.hub.setSolo(!state.solo, slot: self.slot)
             }
-            Slider(value: Binding(get: { Double(state.volume) }, set: { self.hub.setVolume(Float($0), slot: self.slot) }), in: 0...1)
-                .frame(width: 110)
-                .help("Volume")
+            StudioSlider(
+                value: Binding(get: { Double(state.volume) }, set: { self.hub.setVolume(Float($0), slot: self.slot) }),
+                range: 0...1,
+                trackHeight: 4.5,
+                thumbSize: 13
+            )
+            .frame(width: 110)
+            .help("Volume")
         }
-        .frame(height: 34)
+        .frame(height: 36)
     }
 
     /// The row's separate instruments, when the song was split that finely.
@@ -85,10 +90,11 @@ private struct StemRow: View {
                             .font(.system(size: 9))
                         Text(layer.name).font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundColor(layer.muted ? Theme.faint : .white)
+                    .foregroundColor(layer.muted ? Theme.faint : Theme.ink)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Capsule().fill(layer.muted ? Color.white.opacity(0.05) : Theme.accent.opacity(0.45)))
+                    .background(Capsule().fill(layer.muted ? Theme.surfaceWell : Theme.accent.opacity(0.24)))
+                    .overlay(Capsule().stroke(layer.muted ? Theme.stroke : Theme.accent.opacity(0.45), lineWidth: 1))
                 }
                 .buttonStyle(PlainButtonStyle())
                 .help(layer.muted ? "Switch \(layer.name) back on" : "Switch \(layer.name) off")
@@ -103,14 +109,17 @@ private struct StemRow: View {
                 // Drag this badge onto an Ableton Live track or into the Finder.
                 HStack(spacing: 5) {
                     Image(systemName: "waveform")
+                        .foregroundColor(Theme.accentGold)
                     Text(url.lastPathComponent)
+                        .foregroundColor(Theme.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .font(.system(size: 12))
-                .padding(.horizontal, 8)
+                .font(.system(size: 12, weight: .medium))
+                .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.accent.opacity(0.30)))
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.accent.opacity(0.20)))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.accent.opacity(0.38), lineWidth: 1))
                 .onDrag { NSItemProvider(object: url as NSURL) }
                 .help("Drag onto an Ableton Live track")
                 Spacer(minLength: 0)
@@ -118,12 +127,12 @@ private struct StemRow: View {
                     Image(systemName: "xmark.circle.fill")
                 }
                 .buttonStyle(PlainButtonStyle())
-                .foregroundColor(.secondary)
+                .foregroundColor(Theme.faint)
                 .help("Remove this file")
             } else {
                 Text("Drop an audio file here")
                     .font(.system(size: 12))
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.faint)
                 Spacer(minLength: 0)
                 Button("Choose…") { self.chooseFile() }
             }
@@ -131,8 +140,12 @@ private struct StemRow: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 7)
-                .stroke(isTargeted ? Color.accentColor : Color(NSColor.separatorColor),
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.surfaceWell)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(isTargeted ? Theme.accentGold : Theme.stroke,
                         style: StrokeStyle(lineWidth: isTargeted ? 2 : 1, dash: hub.files[slot] == nil ? [4, 3] : []))
         )
         .onDrop(of: [UTType.fileURL], isTargeted: $isTargeted) { providers in
@@ -165,21 +178,26 @@ private struct SplitRow: View {
     @State private var showSetup = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 12) {
                 Button(action: {
                     if let file = self.hub.files[0] { self.splitter.split(file) }
                 }) {
                     HStack(spacing: 5) {
                         Image(systemName: "scissors")
-                        Text("Split song into parts").font(.system(size: 13, weight: .semibold))
+                        Text("Split song into parts").font(.system(size: 12.5, weight: .bold))
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(hub.files[0] == nil || splitter.isWorking || !splitter.isConfigured)
                 .help("Splits the song in the Backing track row into backing, rhythm and vocals")
-                Toggle("Each instrument too", isOn: Binding(get: { self.splitter.everyInstrument }, set: { self.splitter.setEveryInstrument($0) }))
-                    .help("Adds separate drums, bass, guitar, piano and other files for editing in Ableton Live")
+
+                StudioCheckbox(
+                    title: "Each instrument too",
+                    isOn: Binding(get: { self.splitter.everyInstrument }, set: { self.splitter.setEveryInstrument($0) })
+                )
+                .help("Adds separate drums, bass, guitar, piano and other files for editing in Ableton Live")
+
                 if splitter.isWorking {
                     ProgressView().controlSize(.small)
                     Button("Cancel") { self.splitter.cancel() }
@@ -192,17 +210,16 @@ private struct SplitRow: View {
                     self.showSetup.toggle()
                 }) {
                     Image(systemName: "gearshape")
+                        .font(.system(size: 14))
                 }
                 .buttonStyle(PlainButtonStyle())
-                .foregroundColor(splitter.isConfigured ? .secondary : .orange)
+                .foregroundColor(splitter.isConfigured ? Theme.dim : Theme.warn)
                 .help("Splitter address and secret")
             }
             if showSetup || !splitter.isConfigured {
                 HStack(spacing: 8) {
-                    TextField("Splitter address, for example http://my-mac.local:8765", text: $address)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
-                    SecureField(splitter.hasSecret ? "secret saved; type to replace" : "secret", text: $secret)
-                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                    StudioTextField(placeholder: "Splitter address, e.g. http://my-mac.local:8765", text: $address)
+                    StudioSecureField(placeholder: splitter.hasSecret ? "secret saved; type to replace" : "secret", text: $secret)
                         .frame(width: 200)
                     Button("Save") {
                         self.splitter.configure(address: self.address, secret: self.secret)
@@ -214,16 +231,17 @@ private struct SplitRow: View {
             }
             if !splitter.parts.isEmpty {
                 HStack(spacing: 6) {
-                    Text("Instruments").font(.caption).foregroundColor(.secondary)
+                    Text("Instruments").font(.system(size: 11.5)).foregroundColor(Theme.dim)
                     ForEach(splitter.parts, id: \.self) { url in
                         HStack(spacing: 4) {
-                            Image(systemName: "waveform")
-                            Text(url.deletingPathExtension().lastPathComponent)
+                            Image(systemName: "waveform").foregroundColor(Theme.accentGold)
+                            Text(url.deletingPathExtension().lastPathComponent).foregroundColor(Theme.ink)
                         }
-                        .font(.system(size: 11))
+                        .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.22)))
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.accent.opacity(0.18)))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(Theme.accent.opacity(0.35), lineWidth: 1))
                         .onDrag { NSItemProvider(object: url as NSURL) }
                         .help("Drag onto an Ableton Live track")
                     }
@@ -235,10 +253,10 @@ private struct SplitRow: View {
 
     private var statusText: some View {
         switch splitter.status {
-        case .idle: return Text("")
-        case let .working(text): return Text(text).font(.caption).foregroundColor(.secondary)
-        case let .failed(text): return Text(text).font(.caption).foregroundColor(.red)
-        case let .done(text): return Text(text).font(.caption).foregroundColor(.green)
+        case .idle: return StatusText(kind: .idle, text: "")
+        case let .working(text): return StatusText(kind: .working, text: text)
+        case let .failed(text): return StatusText(kind: .failed, text: text)
+        case let .done(text): return StatusText(kind: .done, text: text)
         }
     }
 }
@@ -250,18 +268,34 @@ private struct MetronomeRow: View {
         let slot = AudioHub.metronomeSlot
         let state = hub.stems[slot]
         return HStack(spacing: 14) {
-            Toggle(isOn: Binding(get: { !state.muted }, set: { self.hub.setMuted(!$0, slot: slot) })) {
-                Text("Metronome").font(.system(size: 13, weight: .semibold))
-            }
+            StudioCheckbox(
+                title: "Metronome",
+                isOn: Binding(get: { !state.muted }, set: { self.hub.setMuted(!$0, slot: slot) }),
+                bold: true
+            )
             .frame(width: 130, alignment: .leading)
-            Stepper(value: Binding(get: { self.hub.bpm }, set: { self.hub.setBPM($0) }), in: 40...240) {
-                Text("\(hub.bpm) BPM").font(.system(size: 13, design: .monospaced))
-            }
-            Toggle("One-bar count-in", isOn: Binding(get: { self.hub.countIn }, set: { self.hub.setCountIn($0) }))
+
+            StudioStepper(
+                value: Binding(get: { self.hub.bpm }, set: { self.hub.setBPM($0) }),
+                range: 40...240,
+                label: "\(hub.bpm) BPM"
+            )
+
+            StudioCheckbox(
+                title: "One-bar count-in",
+                isOn: Binding(get: { self.hub.countIn }, set: { self.hub.setCountIn($0) })
+            )
+
             Spacer()
-            Slider(value: Binding(get: { Double(state.volume) }, set: { self.hub.setVolume(Float($0), slot: slot) }), in: 0...1)
-                .frame(width: 110)
-                .help("Click volume")
+
+            StudioSlider(
+                value: Binding(get: { Double(state.volume) }, set: { self.hub.setVolume(Float($0), slot: slot) }),
+                range: 0...1,
+                trackHeight: 4.5,
+                thumbSize: 13
+            )
+            .frame(width: 110)
+            .help("Click volume")
         }
         .frame(height: 30)
     }
@@ -273,27 +307,33 @@ private struct DevicesRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Plays through").font(.caption).foregroundColor(.secondary)
-                devicePicker(
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Plays through")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.dim)
+                deviceDropdown(
                     choice: hub.outputChoice,
                     automatic: hub.resolvedOutputName,
                     names: hub.devices.filter { $0.outputChannels > 0 }.map { $0.name },
                     set: { self.hub.setOutputDevice($0) }
                 )
             }
-            .frame(width: 230, alignment: .leading)
+            .frame(width: 240, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    Toggle("Mic meter", isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) }))
-                    devicePicker(
+                    StudioCheckbox(
+                        title: "Mic meter",
+                        isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) }),
+                        bold: true
+                    )
+                    deviceDropdown(
                         choice: hub.inputChoice,
                         automatic: hub.resolvedInputName,
                         names: hub.devices.filter { $0.inputChannels > 0 }.map { $0.name },
                         set: { self.hub.setInputDevice($0) }
                     )
-                    .frame(width: 200)
+                    .frame(width: 224)
                 }
                 MeterBar(label: "L  Mic 1", level: levels.left, clipping: levels.clipLeft, active: hub.meterOn)
                 MeterBar(label: "R  Mic 2", level: levels.right, clipping: levels.clipRight, active: hub.meterOn)
@@ -301,14 +341,15 @@ private struct DevicesRow: View {
         }
     }
 
-    private func devicePicker(choice: String, automatic: String, names: [String], set: @escaping (String) -> Void) -> some View {
-        Picker("", selection: Binding(get: { choice }, set: set)) {
-            Text("Automatic (\(automatic))").tag("")
-            ForEach(names, id: \.self) { name in
-                Text(name).tag(name)
-            }
+    private func deviceDropdown(choice: String, automatic: String, names: [String], set: @escaping (String) -> Void) -> some View {
+        var options = [StudioDropdown<String>.Option(value: "", label: "Automatic (\(automatic))")]
+        for name in names {
+            options.append(StudioDropdown.Option(value: name, label: name))
         }
-        .labelsHidden()
+        return StudioDropdown(
+            selection: Binding(get: { choice }, set: set),
+            options: options
+        )
     }
 }
 
@@ -322,35 +363,38 @@ struct MeterBar: View {
         let decibels = DeckMath.decibels(level)
         return HStack(spacing: 8) {
             Text(label)
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundColor(Theme.dim)
                 .frame(width: 62, alignment: .leading)
             GeometryReader { geometry in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3).fill(Color.gray.opacity(0.25))
-                    RoundedRectangle(cornerRadius: 3)
-                        .fill(self.barColor(decibels))
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(Color.black.opacity(0.45))
+                        .overlay(RoundedRectangle(cornerRadius: 3.5, style: .continuous).stroke(Theme.stroke, lineWidth: 0.75))
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(
+                            LinearGradient(
+                                gradient: Gradient(colors: [Theme.good, Theme.warn, Theme.recordRed]),
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
                         .frame(width: geometry.size.width * CGFloat(DeckMath.meterFraction(self.level)))
                 }
             }
             .frame(height: 9)
             Text(active ? (decibels <= -60 ? "  -∞" : String(format: "%4.0f", decibels)) + " dB" : "off")
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(.secondary)
-                .frame(width: 58, alignment: .trailing)
+                .foregroundColor(Theme.faint)
+                .frame(width: 56, alignment: .trailing)
             Text("CLIP")
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: 9.5, weight: .heavy))
                 .foregroundColor(.white)
                 .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(RoundedRectangle(cornerRadius: 3).fill(Color.red))
-                .opacity(clipping ? 1 : 0.12)
+                .padding(.vertical, 1.5)
+                .background(RoundedRectangle(cornerRadius: 3, style: .continuous).fill(Theme.recordRed))
+                .opacity(clipping ? 1 : 0.14)
         }
-    }
-
-    private func barColor(_ decibels: Float) -> Color {
-        if decibels > -3 { return .red }
-        if decibels > -12 { return .yellow }
-        return .green
     }
 }
 
@@ -364,10 +408,17 @@ private struct ToggleChip: View {
     var body: some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 11, weight: .bold))
-                .foregroundColor(isOn ? .black : .primary)
-                .frame(width: 24, height: 22)
-                .background(RoundedRectangle(cornerRadius: 5).fill(isOn ? color : Color.gray.opacity(0.25)))
+                .font(.system(size: 11, weight: .heavy))
+                .foregroundColor(isOn ? Theme.inkOnAccent : Theme.dim)
+                .frame(width: 26, height: 24)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isOn ? color : Theme.surfaceWell)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(isOn ? color : Theme.strokeStrong, lineWidth: 1)
+                )
         }
         .buttonStyle(PlainButtonStyle())
         .help(help)

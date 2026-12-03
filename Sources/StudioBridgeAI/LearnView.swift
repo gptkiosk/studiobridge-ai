@@ -53,23 +53,26 @@ struct LearnView: View {
 
     private var header: some View {
         HStack(spacing: 12) {
-            Picker("", selection: $instrument) {
-                Label("Drums on the pads", systemImage: "square.grid.2x2.fill").tag(Instrument.drums)
-                Label("Piano", systemImage: "pianokeys").tag(Instrument.piano)
-            }
-            .pickerStyle(SegmentedPickerStyle())
-            .labelsHidden()
-            .frame(width: 300)
+            StudioSegmented(
+                selection: $instrument,
+                items: [
+                    StudioSegmented.Item(.drums, "Drums on pads", icon: "square.grid.2x2.fill"),
+                    StudioSegmented.Item(.piano, "Piano", icon: "pianokeys"),
+                ]
+            )
+            .frame(width: 310)
+
             Button(action: { self.instrument == .drums ? self.coach.suggestDrums() : self.coach.suggestPiano() }) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                     Text(self.hasLesson ? "Suggest a different part" : "Suggest a part for this song")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12.5, weight: .bold))
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
             .disabled(coach.isWorking || session.blueprint == nil || !session.hasKey)
             .help("Uses the AI model chosen on the Create tab")
+
             if coach.isWorking { ProgressView().controlSize(.small) }
             self.statusLine
             Spacer(minLength: 0)
@@ -94,16 +97,22 @@ struct LearnView: View {
 
     private func empty(_ symbol: String, _ title: String, _ detail: String) -> some View {
         Card {
-            VStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: 34)).foregroundColor(Theme.faint)
-                Text(title).font(.system(size: 17, weight: .semibold))
-                Text(detail).foregroundColor(Theme.dim).multilineTextAlignment(.center)
+            VStack(spacing: 10) {
+                Image(systemName: symbol).font(.system(size: 36)).foregroundColor(Theme.accent.opacity(0.45))
+                Text(title).font(.system(size: 17, weight: .bold)).foregroundColor(Theme.ink)
+                Text(detail).font(.system(size: 13)).foregroundColor(Theme.dim).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 520)
+                    .frame(maxWidth: 500)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    private static let speedOptions: [StudioDropdown<Int>.Option] = [
+        StudioDropdown.Option(value: 50, label: "Half speed"),
+        StudioDropdown.Option(value: 75, label: "Three-quarter speed"),
+        StudioDropdown.Option(value: 100, label: "Full speed"),
+    ]
 
     /// Listen, play along and speed: the same for both instruments.
     private func practiceControls(_ what: CoachSession.Playing, listenTitle: String) -> some View {
@@ -116,11 +125,12 @@ struct LearnView: View {
             }) {
                 HStack(spacing: 6) {
                     Image(systemName: active && coach.demonstrate ? "stop.fill" : "play.fill")
-                    Text(active && coach.demonstrate ? "Stop" : listenTitle).font(.system(size: 13, weight: .semibold))
+                    Text(active && coach.demonstrate ? "Stop" : listenTitle).font(.system(size: 13, weight: .bold))
                 }
             }
             .buttonStyle(PrimaryButtonStyle())
             .help("The app plays the part while the lights show what is being played")
+
             Button(action: {
                 let stopping = active && !self.coach.demonstrate
                 self.coach.demonstrate = false
@@ -132,14 +142,19 @@ struct LearnView: View {
                 }
             }
             .help("Only the lights run; you play the part")
-            Picker("", selection: Binding(get: { self.coach.speed }, set: { self.coach.setSpeed($0) })) {
-                Text("Half speed").tag(50)
-                Text("Three-quarter speed").tag(75)
-                Text("Full speed").tag(100)
-            }
-            .labelsHidden()
-            .frame(width: 170)
-            Text("\(hub.bpm * coach.speed / 100) BPM").font(.system(size: 12, design: .monospaced)).foregroundColor(Theme.dim)
+
+            StudioDropdown(
+                selection: Binding(get: { self.coach.speed }, set: { self.coach.setSpeed($0) }),
+                options: LearnView.speedOptions
+            )
+            .frame(width: 162)
+
+            Text("\(hub.bpm * coach.speed / 100) BPM")
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundColor(Theme.accentGold)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Theme.surfaceWell))
         }
     }
 
@@ -149,15 +164,22 @@ struct LearnView: View {
     }
 
     private func steps(_ lines: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("How to practise").font(.headline)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("HOW TO PRACTISE")
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(1.1)
+                .foregroundColor(Theme.accentGold)
             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                HStack(alignment: .top, spacing: 9) {
                     Text("\(index + 1)")
-                        .font(.system(size: 11, weight: .heavy))
-                        .frame(width: 18, height: 18)
-                        .background(Circle().fill(Theme.surfaceRaised))
-                    Text(line).font(.system(size: 12)).foregroundColor(Theme.dim)
+                        .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                        .foregroundColor(Theme.accentGold)
+                        .frame(width: 20, height: 20)
+                        .background(Circle().fill(Theme.surfaceWell))
+                        .overlay(Circle().stroke(Theme.accent.opacity(0.45), lineWidth: 1))
+                    Text(line)
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -166,13 +188,17 @@ struct LearnView: View {
 
     // MARK: Drums
 
+    private var kitOptions: [StudioDropdown<Int>.Option] {
+        return DrumKit.kits.map { StudioDropdown.Option(value: $0.program, label: $0.name) }
+    }
+
     private var drums: some View {
         Group {
             if let lesson = coach.lesson.drums {
                 HStack(alignment: .top, spacing: 12) {
                     Card { self.drumPart(lesson) }
                     Card { self.padGuide(lesson) }
-                        .frame(width: 340)
+                        .frame(width: 344)
                 }
                 .frame(maxHeight: .infinity)
             } else {
@@ -186,95 +212,144 @@ struct LearnView: View {
         let index = min(pattern, lesson.patterns.count - 1)
         let current = lesson.patterns[index]
         let active = coach.playing == .drums(index)
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("Kit").font(.headline)
-                Picker("", selection: Binding(get: { self.recording.recording.drumKit }, set: { self.recording.setDrumKit($0) })) {
-                    ForEach(DrumKit.kits, id: \.program) { kit in
-                        Text(kit.name).tag(kit.program)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 130)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Text("Kit")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                StudioDropdown(
+                    selection: Binding(get: { self.recording.recording.drumKit }, set: { self.recording.setDrumKit($0) }),
+                    options: kitOptions
+                )
+                .frame(width: 128)
                 .help("Suggested: \(DrumKit.kitName(lesson.kit)). Changing it changes the drums in the song too.")
-                Text(lesson.why).font(.system(size: 12)).foregroundColor(Theme.dim)
+                Text(lesson.why)
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
             HStack(spacing: 6) {
                 ForEach(Array(lesson.patterns.enumerated()), id: \.offset) { position, item in
+                    let selected = (position == index)
                     Button(action: {
                         self.coach.stop()
                         self.pattern = position
                     }) {
                         Text(item.name)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
+                            .font(.system(size: 12, weight: selected ? .bold : .semibold))
+                            .foregroundColor(selected ? Theme.inkOnAccent : Theme.dim)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5.5)
                             .background(
                                 Group {
-                                    if position == index {
-                                        Capsule().fill(Theme.accentGradient)
+                                    if selected {
+                                        Capsule().fill(Theme.warmBarGradient)
                                     } else {
-                                        Capsule().fill(Theme.surfaceRaised)
+                                        Capsule().fill(Theme.surfaceWell)
                                     }
                                 }
                             )
+                            .overlay(Capsule().stroke(selected ? Color.clear : Theme.stroke, lineWidth: 1))
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
             }
+
             if !current.tip.isEmpty {
-                Text(current.tip).font(.system(size: 13)).italic().foregroundColor(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Image(systemName: "lightbulb.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.warn)
+                    Text(current.tip)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.warn.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.warn.opacity(0.28), lineWidth: 1))
             }
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 3) {
-                    Text("").frame(width: 104)
+
+            // Recessed step-sequencer tray
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    Text("STEP GRID")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundColor(Theme.faint)
+                        .frame(width: 98, alignment: .leading)
                     ForEach(0..<16, id: \.self) { step in
                         Text(step % 4 == 0 ? "\(step / 4 + 1)" : "·")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(step % 4 == 0 ? Theme.dim : Theme.faint)
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(step % 4 == 0 ? Theme.accentGold : Theme.faint)
                             .frame(maxWidth: .infinity)
-                            .padding(.leading, step % 4 == 0 && step > 0 ? 5 : 0)
+                            .padding(.leading, step % 4 == 0 && step > 0 ? 6 : 0)
                     }
                 }
                 ForEach(current.lanes.reversed(), id: \.pad) { lane in
-                    HStack(spacing: 3) {
-                        Text("\(lane.pad + 1)  \(DrumKit.pads[lane.pad].name)")
-                            .font(.system(size: 12, weight: .semibold))
-                            .frame(width: 104, alignment: .leading)
+                    HStack(spacing: 4) {
+                        HStack(spacing: 5) {
+                            Text("\(lane.pad + 1)")
+                                .font(.system(size: 10.5, weight: .heavy, design: .monospaced))
+                                .foregroundColor(Theme.accentGold)
+                                .frame(width: 18, alignment: .trailing)
+                            Text(DrumKit.pads[lane.pad].name)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Theme.ink)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 98, alignment: .leading)
                         ForEach(0..<16, id: \.self) { step in
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(self.cellColor(hit: lane.steps.contains(step), now: active && self.coach.step == step))
-                                .frame(height: 24)
+                            let hit = lane.steps.contains(step)
+                            let now = active && self.coach.step == step
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(self.cellColor(hit: hit, now: now))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .stroke(now ? Theme.accentGold : (hit ? Theme.accentGold.opacity(0.45) : Theme.stroke), lineWidth: now ? 1.5 : 0.75)
+                                )
+                                .frame(height: 34)
                                 .frame(maxWidth: .infinity)
-                                .padding(.leading, step % 4 == 0 && step > 0 ? 5 : 0)
+                                .padding(.leading, step % 4 == 0 && step > 0 ? 6 : 0)
                         }
                     }
                 }
             }
-            Spacer(minLength: 0)
-            self.practiceControls(.drums(index), listenTitle: "Listen")
-            HStack(spacing: 8) {
-                Button(action: { self.recording.addPattern(current.lanes.map { ($0.pad, $0.steps) }, named: current.name) }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus.circle.fill")
-                        Text("Put this pattern in my song")
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceWell))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+
+            Spacer(minLength: 4)
+
+            StudioDivider()
+
+            VStack(alignment: .leading, spacing: 10) {
+                self.practiceControls(.drums(index), listenTitle: "Listen")
+                HStack(spacing: 10) {
+                    Button(action: { self.recording.addPattern(current.lanes.map { ($0.pad, $0.steps) }, named: current.name) }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundColor(Theme.accentGold)
+                            Text("Put this pattern in my song")
+                        }
                     }
+                    .disabled(recording.folder == nil || hub.isRecording)
+                    .help("Repeats this bar under the whole song as a take in the Drums part. Record your own playing over it on the Record tab when you are ready.")
+                    if case let .done(text) = recording.status { StatusText(kind: .done, text: text) }
+                    if case let .failed(text) = recording.status { StatusText(kind: .failed, text: text) }
+                    Spacer(minLength: 0)
                 }
-                .disabled(recording.folder == nil || hub.isRecording)
-                .help("Repeats this bar under the whole song as a take in the Drums part. Record your own playing over it on the Record tab when you are ready.")
-                if case let .done(text) = recording.status { StatusText(kind: .done, text: text) }
-                if case let .failed(text) = recording.status { StatusText(kind: .failed, text: text) }
             }
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func cellColor(hit: Bool, now: Bool) -> Color {
-        if hit { return now ? Color.white : Theme.accent }
-        return now ? Color.white.opacity(0.22) : Color.white.opacity(0.07)
+        if hit { return now ? Theme.ink : Theme.accent }
+        return now ? Theme.accentGold.opacity(0.22) : Theme.surfaceRaised.opacity(0.65)
     }
 
     private static let padRows: [[Int]] = [[12, 13, 14, 15], [8, 9, 10, 11], [4, 5, 6, 7], [0, 1, 2, 3]]
@@ -283,7 +358,15 @@ struct LearnView: View {
         let index = min(pattern, lesson.patterns.count - 1)
         let used = lesson.patterns[index].usedPads
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Your pads").font(.headline)
+            HStack {
+                Text("Your Maschine pads")
+                    .font(.system(size: 13.5, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                Spacer()
+                Text("tap to test")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.faint)
+            }
             VStack(spacing: 6) {
                 ForEach(LearnView.padRows, id: \.self) { row in
                     HStack(spacing: 6) {
@@ -294,11 +377,15 @@ struct LearnView: View {
                 }
             }
             .padding(8)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.black.opacity(0.55)))
-            Text("Bright pads are the ones this pattern uses. They flash when it is their turn.")
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+            Text("Lit pads are used in this pattern and flash in time.")
                 .font(.system(size: 11)).foregroundColor(Theme.faint)
                 .fixedSize(horizontal: false, vertical: true)
-            if !lesson.practice.isEmpty { self.steps(lesson.practice) }
+            if !lesson.practice.isEmpty {
+                StudioDivider()
+                self.steps(lesson.practice)
+            }
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
@@ -307,18 +394,37 @@ struct LearnView: View {
         let lit = coach.litPads.contains(pad)
         let pressed = bridge.pressedPads.contains(pad)
         return ZStack(alignment: .topLeading) {
+            // Warm Maschine silicone pad look
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .fill(lit ? Color.white : (used ? Theme.accent.opacity(0.85) : Color.white.opacity(0.10)))
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .stroke(pressed ? Theme.accentWarm : Color.clear, lineWidth: 3)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(pad + 1)").font(.system(size: 10, weight: .heavy))
-                Text(DrumKit.pads[pad].name).font(.system(size: 10, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
+                .fill(
+                    lit
+                    ? Color(red: 0.99, green: 0.95, blue: 0.86)
+                    : (used ? Color(red: 0.92, green: 0.86, blue: 0.77) : Theme.surfaceRaised.opacity(0.75))
+                )
+            if lit || used {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(
+                        RadialGradient(
+                            gradient: Gradient(colors: [
+                                (lit ? Theme.accentGold : Theme.accent).opacity(lit ? 0.95 : 0.72),
+                                (lit ? Theme.accent : Theme.accentWarm).opacity(lit ? 0.45 : 0.12),
+                            ]),
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: lit ? 52 : 38
+                        )
+                    )
             }
-            .foregroundColor(lit ? .black : (used ? .white : Theme.faint))
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .stroke(pressed ? Theme.accentGold : (lit ? Color.white : Theme.stroke), lineWidth: pressed || lit ? 2 : 0.75)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(pad + 1)").font(.system(size: 9.5, weight: .heavy))
+                Text(DrumKit.pads[pad].name).font(.system(size: 9.5, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
+            }
+            .foregroundColor((lit || used) ? Theme.inkOnAccent : Theme.faint)
             .padding(5)
         }
-        .frame(height: 52)
+        .frame(height: 50)
         .contentShape(Rectangle())
         .onTapGesture { self.bridge.tapPad(pad) }
     }
@@ -331,15 +437,23 @@ struct LearnView: View {
                 HStack(alignment: .top, spacing: 12) {
                     Card { self.pianoPart(lesson) }
                     Card {
-                        VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 12) {
                             if !lesson.practice.isEmpty { self.steps(lesson.practice) }
-                            Text("When it feels good, add a Piano part on the Record tab and record your playing over the song.")
-                                .font(.system(size: 12)).foregroundColor(Theme.faint)
-                                .fixedSize(horizontal: false, vertical: true)
+                            StudioDivider()
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "record.circle")
+                                    .foregroundColor(Theme.accentGold)
+                                    .font(.system(size: 13))
+                                Text("When it feels good, add a Piano part on the Record tab and record your playing over the song.")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Theme.dim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
                         }
                         .frame(maxHeight: .infinity, alignment: .topLeading)
                     }
-                    .frame(width: 300)
+                    .frame(width: 304)
                 }
                 .frame(maxHeight: .infinity)
             } else {
@@ -353,62 +467,124 @@ struct LearnView: View {
         let active = coach.playing == .piano
         let index = active ? coach.bar % lesson.bars.count : 0
         let current = lesson.bars[index]
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 13) {
             if !lesson.style.isEmpty {
-                Text(lesson.style).font(.system(size: 13)).italic().foregroundColor(Theme.warn)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Image(systemName: "music.note")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.warn)
+                    Text(lesson.style)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(Theme.warn)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.warn.opacity(0.10)))
+                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.warn.opacity(0.28), lineWidth: 1))
             }
+
+            // Chord bar progression
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ForEach(Array(lesson.bars.enumerated()), id: \.offset) { position, bar in
+                        let selected = (position == index)
                         Text(bar.chord)
-                            .font(.system(size: 15, weight: .heavy, design: .rounded))
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
+                            .font(.system(size: 16, weight: .heavy, design: .rounded))
+                            .foregroundColor(selected && active ? Theme.inkOnAccent : Theme.ink)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
                             .background(
                                 Group {
-                                    if position == index && active {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.accentGradient)
+                                    if selected && active {
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.warmBarGradient)
                                     } else {
-                                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceRaised)
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell)
                                     }
                                 }
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                    .stroke(selected ? Theme.accentGold : Theme.strokeStrong, lineWidth: selected ? 1.5 : 1)
                             )
                     }
                 }
             }
-            HStack(spacing: 18) {
-                self.hand("Left hand", current.left)
-                self.hand("Right hand", current.right)
+
+            // Left & Right hand readout displays
+            HStack(spacing: 12) {
+                self.handCard("LEFT HAND", current.left, tint: Theme.accentGold)
+                self.handCard("RIGHT HAND", current.right, tint: Theme.yamahaBlue)
             }
-            HStack(spacing: 3) {
-                Text("Right hand plays").font(.system(size: 12)).foregroundColor(Theme.dim).frame(width: 110, alignment: .leading)
-                ForEach(0..<current.stepCount, id: \.self) { step in
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(self.cellColor(hit: current.steps.contains(step), now: active && self.coach.step == step))
-                        .frame(height: 22)
-                        .frame(maxWidth: .infinity)
-                        .padding(.leading, step % 4 == 0 && step > 0 ? 5 : 0)
+
+            // Rhythm grid + Yamaha P-125 keyboard inside a recessed instrument panel
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 4) {
+                    Text("Right hand")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Theme.dim)
+                        .frame(width: 78, alignment: .leading)
+                    ForEach(0..<current.stepCount, id: \.self) { step in
+                        let hit = current.steps.contains(step)
+                        let now = active && self.coach.step == step
+                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                            .fill(self.cellColor(hit: hit, now: now))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                    .stroke(now ? Theme.accentGold : Theme.stroke, lineWidth: now ? 1.5 : 0.75)
+                            )
+                            .frame(height: 26)
+                            .frame(maxWidth: .infinity)
+                            .padding(.leading, step % 4 == 0 && step > 0 ? 6 : 0)
+                    }
                 }
+
+                PianoStripView(
+                    held: (active ? coach.litKeys : Set(current.left + current.right)).union(bridge.heldKeys),
+                    key: bridge.config.key,
+                    splitNote: nil
+                )
+                .frame(height: 104)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .stroke(Color.black.opacity(0.6), lineWidth: 1)
+                )
             }
-            PianoStripView(held: (active ? coach.litKeys : Set(current.left + current.right)).union(bridge.heldKeys),
-                           key: bridge.config.key, splitNote: nil)
-                .frame(height: 70)
-            Spacer(minLength: 0)
-            self.practiceControls(.piano, listenTitle: "Listen on the piano")
-            if bridge.midi.pianoName == nil {
-                Text("Connect the piano to hear the part; the keys above light up either way.")
-                    .font(.system(size: 12)).foregroundColor(Theme.faint)
+            .padding(12)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceWell))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+
+            Spacer(minLength: 4)
+
+            StudioDivider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                self.practiceControls(.piano, listenTitle: "Listen on the piano")
+                if bridge.midi.pianoName == nil {
+                    Text("Connect the Yamaha P-125 to hear the part; the keys above light up either way.")
+                        .font(.system(size: 11.5)).foregroundColor(Theme.faint)
+                }
             }
         }
         .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
-    private func hand(_ title: String, _ notes: [UInt8]) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.system(size: 11)).foregroundColor(Theme.dim)
-            Text(notes.map { MIDINote.name($0) }.joined(separator: "  "))
+    private func handCard(_ title: String, _ notes: [UInt8], tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1.1)
+                .foregroundColor(tint)
+            Text(notes.map { MIDINote.name($0) }.joined(separator: "   "))
                 .font(.system(size: 17, weight: .heavy, design: .monospaced))
+                .foregroundColor(Theme.ink)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceWell))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
     }
 }

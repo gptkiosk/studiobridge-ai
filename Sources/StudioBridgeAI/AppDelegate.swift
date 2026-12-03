@@ -97,12 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func buildStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = NSImage(systemSymbolName: "pianokeys", accessibilityDescription: "StudioBridge AI") {
-            image.isTemplate = true
-            item.button?.image = image
-        } else {
-            item.button?.title = "SB"
-        }
+        let icon = makeMenuBarIcon()
+        icon.isTemplate = true
+        item.button?.image = icon
+        item.button?.image?.accessibilityDescription = "StudioBridge AI"
 
         let menu = NSMenu()
         let showHide = NSMenuItem(title: "Show Console", action: #selector(toggleConsole), keyEquivalent: "")
@@ -121,6 +119,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         keepOnTopItem = keepOnTop
     }
 
+    /// Draws the StudioBridge arch-and-pillars silhouette as a crisp template menu bar icon.
+    private func makeMenuBarIcon() -> NSImage {
+        let size = NSSize(width: 20, height: 18)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+
+            // Bridge arch
+            let arch = NSBezierPath()
+            arch.lineWidth = 1.8
+            arch.lineCapStyle = .round
+            arch.move(to: NSPoint(x: 2.0, y: 4.5))
+            arch.curve(
+                to: NSPoint(x: 18.0, y: 4.5),
+                controlPoint1: NSPoint(x: 6.5, y: 17.5),
+                controlPoint2: NSPoint(x: 13.5, y: 17.5)
+            )
+            arch.stroke()
+
+            // Five soundwave pillars beneath the arch
+            let pillars: [(CGFloat, CGFloat)] = [
+                (5.2, 4.2), (7.6, 6.8), (10.0, 8.0), (12.4, 6.8), (14.8, 4.2),
+            ]
+            for (cx, h) in pillars {
+                let bar = NSBezierPath(
+                    roundedRect: NSRect(x: cx - 0.75, y: 4.5, width: 1.5, height: h),
+                    xRadius: 0.75, yRadius: 0.75
+                )
+                bar.fill()
+            }
+
+            // Deck line
+            let deck = NSBezierPath(roundedRect: NSRect(x: 2.0, y: 2.2, width: 16.0, height: 1.4), xRadius: 0.7, yRadius: 0.7)
+            deck.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
+
     // MARK: Console window
 
     private func buildWindow() {
@@ -136,7 +174,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isMovableByWindowBackground = true
-        window.backgroundColor = NSColor(calibratedRed: 0.05, green: 0.05, blue: 0.09, alpha: 1)
+        window.backgroundColor = NSColor(calibratedRed: 0.08, green: 0.072, blue: 0.065, alpha: 1)
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 660)
         window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach))
