@@ -178,7 +178,7 @@ public final class BridgeController: ObservableObject {
             self.save()
         }
         stemLibrary.onSingleLoaded = { [weak hub] file, slot in
-            hub?.load(file, into: slot)
+            hub?.addLayer(file, into: slot, muteExisting: true)
         }
         stemLibrary.onPackImported = { [weak self, weak hub] pack in
             guard let hub = hub else { return }

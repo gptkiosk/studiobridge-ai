@@ -16,6 +16,7 @@ struct ConsoleView: View {
     let recording: RecordingSession
     let coach: CoachSession
     let stemLibrary: StemLibrarySession
+    let voiceToStem: VoiceToStemSession
     private let learnPiano: Bool
     @State private var tab: ConsoleTab
     @State private var showSettings = false
@@ -27,6 +28,7 @@ struct ConsoleView: View {
     init(bridge: BridgeController, hub: AudioHub, session: SongSession, prompter: Teleprompter, chords: ChordPlayer,
          splitter: SplitterSession, recording: RecordingSession, coach: CoachSession,
          stemLibrary: StemLibrarySession = StemLibrarySession(),
+         voiceToStem: VoiceToStemSession = VoiceToStemSession(),
          initialTab: ConsoleTab = .song, learnPiano: Bool = false) {
         _tab = State(initialValue: initialTab)
         self.bridge = bridge
@@ -39,6 +41,7 @@ struct ConsoleView: View {
         self.recording = recording
         self.coach = coach
         self.stemLibrary = stemLibrary
+        self.voiceToStem = voiceToStem
         self.learnPiano = learnPiano
     }
 
@@ -156,7 +159,16 @@ struct ConsoleView: View {
             } else if tab == .record {
                 RecordView(recording: recording, hub: hub, bridge: bridge, session: session, prompter: prompter)
             } else if tab == .deck {
-                DeckView(hub: hub, splitter: splitter, stemLibrary: stemLibrary, projectFolder: session.projectFolder, onOpenSettings: { self.showSettings = true })
+                DeckView(
+                    hub: hub,
+                    splitter: splitter,
+                    stemLibrary: stemLibrary,
+                    voiceToStem: voiceToStem,
+                    projectFolder: session.projectFolder,
+                    songName: session.blueprint?.title ?? session.projectFolder?.lastPathComponent ?? "",
+                    songKey: bridge.config.key,
+                    onOpenSettings: { self.showSettings = true }
+                )
             } else {
                 hardware
             }

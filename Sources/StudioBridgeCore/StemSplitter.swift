@@ -110,17 +110,22 @@ public final class SplitterSession: ObservableObject {
     public var onSettingsChanged: ((SplitterSettings) -> Void)?
     /// Called with the start time of each lyric line once the vocal has been listened to.
     public var onTimings: (([Double]) -> Void)?
+    /// Called after sliced stems are copied to the central Documents stems archive.
+    public var onArchiveUpdated: (() -> Void)?
 
     private let client: HTTPClient
     private let secrets: SecretStore
     private let root: URL
+    private let archiveRoot: URL?
     private var run = 0
 
     public init(settings: SplitterSettings = SplitterSettings(), client: HTTPClient = URLSessionHTTPClient(timeout: 1800),
-                secrets: SecretStore = KeychainStore(), root: URL = ProjectStore.defaultRoot) {
+                secrets: SecretStore = KeychainStore(), root: URL = ProjectStore.defaultRoot,
+                archiveRoot: URL? = nil) {
         self.client = client
         self.secrets = secrets
         self.root = root
+        self.archiveRoot = archiveRoot
         address = settings.address
         everyInstrument = settings.everyInstrument
         hasSecret = !(secrets.read(StemSplitter.secretAccount) ?? "").isEmpty
@@ -230,6 +235,7 @@ public final class SplitterSession: ObservableObject {
         guard index < wanted.count else {
             let stems = wanted.filter { !$0.isPart }.map { $0.file }
             parts = wanted.filter { $0.isPart }.map { $0.file }
+            archiveStems(stems: stems, parts: parts)
             status = .done(parts.isEmpty ? "Split into backing, rhythm and vocals." : "Split into three deck parts and \(parts.count) instruments.")
             onStems?(stems)
             return
@@ -286,5 +292,34 @@ public final class SplitterSession: ObservableObject {
     public func cancel() {
         run += 1
         if isWorking { status = .idle }
+    }
+
+    /// Saves a recallable copy of sliced stems under
+    /// `~/Documents/studiobridge-ai/stems/<songname>-<random-id>/` when `archiveRoot` is set.
+    private func archiveStems(stems: [URL], parts: [URL]) {
+        guard let archiveRoot = archiveRoot, let first = stems.first else { return }
+        let partsDir = first.deletingLastPathComponent()
+        let songDir = partsDir.deletingLastPathComponent()
+        let songName = songDir.lastPathComponent == "Splits"
+            ? partsDir.lastPathComponent.replacingOccurrences(of: " parts", with: "")
+            : songDir.lastPathComponent
+        let dest = archiveRoot.appendingPathComponent(StemLibrary.stemArchiveFolderName(for: songName), isDirectory: true)
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true, attributes: nil)
+            for file in stems {
+                try? fm.copyItem(at: file, to: dest.appendingPathComponent(file.lastPathComponent))
+            }
+            if !parts.isEmpty {
+                let instrumentsDest = dest.appendingPathComponent("Instruments", isDirectory: true)
+                try fm.createDirectory(at: instrumentsDest, withIntermediateDirectories: true, attributes: nil)
+                for file in parts {
+                    try? fm.copyItem(at: file, to: instrumentsDest.appendingPathComponent(file.lastPathComponent))
+                }
+            }
+            onArchiveUpdated?()
+        } catch {
+            // Archiving is best-effort; the stems already saved beside the song remain usable.
+        }
     }
 }

@@ -13,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let recording: RecordingSession
     private let coach: CoachSession
     private let stemLibrary: StemLibrarySession
+    private let voiceToStem: VoiceToStemSession
     private var folderLink: AnyCancellable?
     private var lyricsLink: AnyCancellable?
     private var clockLink: AnyCancellable?
@@ -31,10 +32,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         session = SongSession(settings: config.song)
         prompter = Teleprompter(beatsPerLine: config.song.beatsPerLine)
         chords = ChordPlayer(midi: bridge.midi)
-        splitter = SplitterSession(settings: config.splitter)
+        splitter = SplitterSession(settings: config.splitter, archiveRoot: StemLibrary.defaultStemsRoot)
         recording = RecordingSession(hub: hub)
         coach = CoachSession(session: session)
         stemLibrary = StemLibrarySession(settings: config.stemLibrary)
+        voiceToStem = VoiceToStemSession()
         super.init()
     }
 
@@ -74,6 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         session.restore()
         bridge.link(splitter: splitter, hub: hub, teleprompter: prompter)
         bridge.link(stemLibrary: stemLibrary, hub: hub)
+        splitter.onArchiveUpdated = { [weak self] in
+            self?.stemLibrary.refreshLocalLibrary()
+        }
+        voiceToStem.onArchiveUpdated = { [weak self] in
+            self?.stemLibrary.refreshLocalLibrary()
+        }
         splitter.importSetup(from: AppConfig.defaultURL.deletingLastPathComponent().appendingPathComponent("splitter-setup.json"))
         bridge.start()
         installTransportShortcuts()
@@ -229,7 +237,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 900, height: 660)
-        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach, stemLibrary: stemLibrary))
+        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach, stemLibrary: stemLibrary, voiceToStem: voiceToStem))
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("StudioBridgeConsole3")

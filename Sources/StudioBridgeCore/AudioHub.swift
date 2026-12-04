@@ -191,6 +191,11 @@ public final class AudioHub: ObservableObject {
         return result
     }
 
+    public var resolvedInputDeviceID: AudioDeviceID? {
+        return AudioDevices.resolve(chosen: inputChoice, mixerMatches: mixerMatches, input: true, in: devices)?.id
+            ?? AudioDevices.defaultID(input: true)
+    }
+
     private func settingsChanged() {
         pendingSave?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -270,6 +275,88 @@ public final class AudioHub: ObservableObject {
         applyGains()
     }
 
+    /// Adds a stem into a row without erasing what is already there. If the row currently has a
+    /// single loaded track, that track is preserved as a switchable chip beside the new stem.
+    /// When `muteExisting` is true, previous layers in the row are muted so the new stem is heard
+    /// immediately while the old ones stay one click away.
+    public func addLayer(_ url: URL, into slot: Int, muteExisting: Bool = true) {
+        guard slot >= 0 && slot < AudioHub.audioSlots else { return }
+        if files[slot] == nil {
+            load(url, into: slot)
+            return
+        }
+        guard let newFile = try? AVAudioFile(forReading: url), newFile.length > 0 else {
+            message = "Could not open \(url.lastPathComponent). Use a WAV, AIFF, MP3 or M4A file."
+            return
+        }
+        pause()
+
+        // Preserve the existing single track as a switchable layer before adding the new one.
+        if layers[slot].isEmpty, let existingURL = files[slot], let existingFile = audioFiles[slot] {
+            let existingPlayer = AVAudioPlayerNode()
+            if graphBuilt {
+                engine.attach(existingPlayer)
+                engine.connect(existingPlayer, to: stemMix, format: existingFile.processingFormat)
+            }
+            layerPlayers[slot].append(existingPlayer)
+            layerFiles[slot].append(existingFile)
+            layers[slot].append(StemLayer(
+                id: 0,
+                name: existingURL.deletingPathExtension().lastPathComponent,
+                url: existingURL,
+                muted: muteExisting
+            ))
+        } else if muteExisting {
+            for idx in layers[slot].indices {
+                layers[slot][idx].muted = true
+            }
+        }
+
+        let player = AVAudioPlayerNode()
+        if graphBuilt {
+            engine.attach(player)
+            engine.connect(player, to: stemMix, format: newFile.processingFormat)
+        }
+        layerPlayers[slot].append(player)
+        layerFiles[slot].append(newFile)
+        let nextID = (layers[slot].map { $0.id }.max() ?? -1) + 1
+        layers[slot].append(StemLayer(
+            id: nextID,
+            name: url.deletingPathExtension().lastPathComponent,
+            url: url,
+            muted: false
+        ))
+        updateDuration()
+        applyGains()
+        message = nil
+    }
+
+    /// Enables one layer in a row and mutes the others in that same row (one-click A/B swap).
+    public func soloLayer(slot: Int, layer: Int) {
+        guard layers.indices.contains(slot), layers[slot].indices.contains(layer) else { return }
+        for idx in layers[slot].indices {
+            layers[slot][idx].muted = (idx != layer)
+        }
+        applyGains()
+    }
+
+    /// Removes one switchable layer chip from a row without deleting its file on disk.
+    public func removeLayer(slot: Int, layer: Int) {
+        guard layers.indices.contains(slot), layers[slot].indices.contains(layer) else { return }
+        pause()
+        let player = layerPlayers[slot].remove(at: layer)
+        player.stop()
+        if graphBuilt { engine.detach(player) }
+        layerFiles[slot].remove(at: layer)
+        layers[slot].remove(at: layer)
+        for idx in layers[slot].indices {
+            let item = layers[slot][idx]
+            layers[slot][idx] = StemLayer(id: idx, name: item.name, url: item.url, muted: item.muted)
+        }
+        updateDuration()
+        applyGains()
+    }
+
     private func removeLayers(_ slot: Int) {
         for player in layerPlayers[slot] {
             player.stop()
@@ -281,7 +368,8 @@ public final class AudioHub: ObservableObject {
     }
 
     private func updateDuration() {
-        duration = (audioFiles.compactMap { $0 } + extraFiles).map { Double($0.length) / $0.processingFormat.sampleRate }.max() ?? 0
+        let allFiles = audioFiles.compactMap { $0 } + layerFiles.joined() + extraFiles
+        duration = allFiles.map { Double($0.length) / $0.processingFormat.sampleRate }.max() ?? 0
         if clock.position > duration { clock.position = 0 }
     }
 

@@ -78,4 +78,37 @@ final class StemLibraryTests: XCTestCase {
 
         XCTAssertThrowsError(try StemLibrary.parseFreesoundResults(Data(), status: 401))
     }
+
+    func testNonDestructiveAddLayerPreservesOriginalAndSupportsSwap() throws {
+        let silence = MusicGenerator.wav(pcm16: Data(count: 8_000 * 2), sampleRate: 8_000, channels: 1)
+        let orig = root.appendingPathComponent("OriginalBacking.wav")
+        let freesound = root.appendingPathComponent("FreesoundGuitar.wav")
+        try silence.write(to: orig)
+        try silence.write(to: freesound)
+
+        let hub = AudioHub()
+        hub.load(orig, into: StemKind.backing.rawValue)
+        XCTAssertEqual(hub.layers[0].count, 0)
+
+        hub.addLayer(freesound, into: StemKind.backing.rawValue, muteExisting: true)
+        XCTAssertEqual(hub.layers[0].count, 2)
+        XCTAssertEqual(hub.layers[0][0].name, "OriginalBacking")
+        XCTAssertTrue(hub.layers[0][0].muted)
+        XCTAssertEqual(hub.layers[0][1].name, "FreesoundGuitar")
+        XCTAssertFalse(hub.layers[0][1].muted)
+
+        hub.soloLayer(slot: 0, layer: 0)
+        XCTAssertFalse(hub.layers[0][0].muted)
+        XCTAssertTrue(hub.layers[0][1].muted)
+
+        hub.removeLayer(slot: 0, layer: 1)
+        XCTAssertEqual(hub.layers[0].count, 1)
+        XCTAssertEqual(hub.layers[0][0].name, "OriginalBacking")
+    }
+
+    func testStemArchiveFolderNameFormat() {
+        let slug = StemLibrary.stemArchiveFolderName(for: "Keep the Lamp Low")
+        XCTAssertTrue(slug.hasPrefix("keep-the-lamp-low-"))
+        XCTAssertEqual(slug.count, "keep-the-lamp-low-".count + 6)
+    }
 }

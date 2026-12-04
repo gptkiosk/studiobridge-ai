@@ -9,9 +9,16 @@ struct DeckView: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
     @ObservedObject var stemLibrary: StemLibrarySession
+    @ObservedObject var voiceToStem: VoiceToStemSession
     var projectFolder: URL? = nil
+    var songName: String = ""
+    var songKey: MusicalKey = MusicalKey()
     var onOpenSettings: () -> Void = {}
-    @State private var showStemBrowser = false
+    private enum DeckSheet: Identifiable {
+        case stemBrowser, voiceToStem
+        var id: Int { self == .stemBrowser ? 0 : 1 }
+    }
+    @State private var activeSheet: DeckSheet?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -23,7 +30,13 @@ struct DeckView: View {
                         StemRow(hub: self.hub, stemLibrary: self.stemLibrary, projectFolder: self.projectFolder, slot: slot)
                     }
                     StudioDivider()
-                    SplitRow(hub: hub, splitter: splitter, onOpenSettings: onOpenSettings, onOpenStems: { self.showStemBrowser = true })
+                    SplitRow(
+                        hub: hub,
+                        splitter: splitter,
+                        onOpenSettings: onOpenSettings,
+                        onOpenStems: { self.activeSheet = .stemBrowser },
+                        onOpenVoiceToStem: { self.activeSheet = .voiceToStem }
+                    )
                     StudioDivider()
                     MetronomeRow(hub: hub, onOpenSettings: onOpenSettings)
                 }
@@ -39,14 +52,24 @@ struct DeckView: View {
             }
             Spacer(minLength: 0)
         }
-        .sheet(isPresented: $showStemBrowser) {
-            StemBrowserSheet(
-                library: self.stemLibrary,
-                hub: self.hub,
-                projectFolder: self.projectFolder,
-                onOpenSettings: self.onOpenSettings,
-                isPresented: self.$showStemBrowser
-            )
+        .sheet(item: $activeSheet) { sheet in
+            if sheet == .stemBrowser {
+                StemBrowserSheet(
+                    library: self.stemLibrary,
+                    hub: self.hub,
+                    projectFolder: self.projectFolder,
+                    onOpenSettings: self.onOpenSettings,
+                    isPresented: Binding(get: { self.activeSheet == .stemBrowser }, set: { if !$0 { self.activeSheet = nil } })
+                )
+            } else {
+                VoiceToStemSheet(
+                    voice: self.voiceToStem,
+                    hub: self.hub,
+                    songName: self.songName,
+                    songKey: self.songKey,
+                    isPresented: Binding(get: { self.activeSheet == .voiceToStem }, set: { if !$0 { self.activeSheet = nil } })
+                )
+            }
         }
     }
 }
@@ -109,7 +132,19 @@ private struct StemRow: View {
                     .overlay(Capsule().stroke(layer.muted ? Theme.stroke : Theme.accent.opacity(0.45), lineWidth: 1))
                 }
                 .buttonStyle(PlainButtonStyle())
-                .help(layer.muted ? "Switch \(layer.name) back on" : "Switch \(layer.name) off")
+                .help(layer.muted ? "Click to switch \(layer.name) on (right-click to solo or remove)" : "Click to switch \(layer.name) off (right-click to solo or remove)")
+                .contextMenu {
+                    Button("Solo \(layer.name) in this row") {
+                        self.hub.soloLayer(slot: self.slot, layer: layer.id)
+                    }
+                    Button(layer.muted ? "Switch on" : "Switch off") {
+                        self.hub.setLayerMuted(!layer.muted, slot: self.slot, layer: layer.id)
+                    }
+                    Divider()
+                    Button("Remove from row") {
+                        self.hub.removeLayer(slot: self.slot, layer: layer.id)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }
@@ -196,6 +231,7 @@ private struct SplitRow: View {
     @ObservedObject var splitter: SplitterSession
     let onOpenSettings: () -> Void
     let onOpenStems: () -> Void
+    let onOpenVoiceToStem: () -> Void
 
     private var isAlreadySplit: Bool {
         guard let file = hub.files[0] else { return false }
@@ -263,6 +299,14 @@ private struct SplitRow: View {
                 if !splitter.isConfigured {
                     Button("Set up splitter…") { self.onOpenSettings() }
                 }
+                Button(action: onOpenVoiceToStem) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "waveform.and.mic")
+                            .foregroundColor(Theme.accentGold)
+                        Text("Voice to Stem…")
+                    }
+                }
+                .help("Beatbox a drum groove or hum a melody into your microphone and turn it into a stem")
                 Button(action: onOpenStems) {
                     HStack(spacing: 5) {
                         Image(systemName: "square.and.arrow.down.on.square")

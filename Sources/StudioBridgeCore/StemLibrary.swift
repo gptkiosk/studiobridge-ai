@@ -74,6 +74,24 @@ public enum StemLibrary {
     public static let freesoundAccount = "freesound-api-key"
     public static let audioExtensions: Set<String> = ["wav", "mp3", "m4a", "aif", "aiff", "flac"]
 
+    /// ~/Documents/studiobridge-ai/stems — default archive where sliced song stems are saved for recall.
+    public static var defaultStemsRoot: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return docs.appendingPathComponent("studiobridge-ai/stems", isDirectory: true)
+    }
+
+    /// Creates a clean slug like "keep-the-lamp-low-a3f9c2" for archiving sliced stems.
+    public static func stemArchiveFolderName(for songName: String) -> String {
+        let slug = songName
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: "-")
+        let base = slug.isEmpty ? "song" : slug
+        let suffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(6))
+        return "\(base)-\(suffix)"
+    }
+
     // MARK: Filename classification
 
     private static let vocalTokens = [
@@ -254,10 +272,12 @@ public enum StemLibrary {
 
     // MARK: Local Library scanner (Splice, Loopcloud, Maschine, custom folder)
 
-    /// Suggests the first common stem folder that exists on this Mac (Splice, Loopcloud, or Music).
+    /// Suggests common stem folders on this Mac (StudioBridge Stems archive first, then Splice/Loopcloud/Maschine).
     public static func suggestedLocalFolders() -> [URL] {
         let home = FileManager.default.homeDirectoryForCurrentUser
+        try? FileManager.default.createDirectory(at: defaultStemsRoot, withIntermediateDirectories: true, attributes: nil)
         let candidates = [
+            defaultStemsRoot,
             home.appendingPathComponent("Splice/sounds", isDirectory: true),
             home.appendingPathComponent("Documents/Loopcloud", isDirectory: true),
             home.appendingPathComponent("Documents/Native Instruments/Maschine 2/Exports", isDirectory: true),
@@ -381,14 +401,13 @@ public final class StemLibrarySession: ObservableObject {
                 client: HTTPClient = URLSessionHTTPClient(timeout: 30),
                 secrets: SecretStore = KeychainStore(),
                 root: URL = ProjectStore.defaultRoot) {
-        self.libraryFolder = settings.libraryFolder
+        self.libraryFolder = settings.libraryFolder.isEmpty ? StemLibrary.defaultStemsRoot.path : settings.libraryFolder
         self.client = client
         self.secrets = secrets
         self.root = root
         self.hasFreesoundKey = !(secrets.read(StemLibrary.freesoundAccount) ?? "").isEmpty
-        if !libraryFolder.isEmpty {
-            refreshLocalLibrary()
-        }
+        try? FileManager.default.createDirectory(at: StemLibrary.defaultStemsRoot, withIntermediateDirectories: true, attributes: nil)
+        refreshLocalLibrary()
     }
 
     public var isWorking: Bool {

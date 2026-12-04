@@ -255,13 +255,17 @@ struct StemBrowserSheet: View {
                 }
                 .disabled(library.isWorking)
             case let .audioFile(suggested):
-                Button("Load → \(suggested.title)") {
-                    self.hub.load(entry.url, into: suggested.rawValue)
+                Button("Swap → \(suggested.title)") {
+                    self.hub.addLayer(entry.url, into: suggested.rawValue, muteExisting: true)
                 }
                 Menu {
-                    Button("Load into Backing track") { self.hub.load(entry.url, into: StemKind.backing.rawValue) }
-                    Button("Load into Bass / drums / loop") { self.hub.load(entry.url, into: StemKind.rhythm.rawValue) }
-                    Button("Load into Vocals") { self.hub.load(entry.url, into: StemKind.vocals.rawValue) }
+                    Button("Swap into Backing track (keep current)") { self.hub.addLayer(entry.url, into: StemKind.backing.rawValue, muteExisting: true) }
+                    Button("Swap into Bass / drums / loop (keep current)") { self.hub.addLayer(entry.url, into: StemKind.rhythm.rawValue, muteExisting: true) }
+                    Button("Swap into Vocals (keep current)") { self.hub.addLayer(entry.url, into: StemKind.vocals.rawValue, muteExisting: true) }
+                    Divider()
+                    Button("Replace Backing track") { self.hub.load(entry.url, into: StemKind.backing.rawValue) }
+                    Button("Replace Bass / drums / loop") { self.hub.load(entry.url, into: StemKind.rhythm.rawValue) }
+                    Button("Replace Vocals") { self.hub.load(entry.url, into: StemKind.vocals.rawValue) }
                 } label: {
                     Image(systemName: "ellipsis")
                         .foregroundColor(Theme.dim)
@@ -421,7 +425,7 @@ struct StemBrowserSheet: View {
         HStack {
             switch library.status {
             case .idle:
-                StatusText(kind: .idle, text: "Imported stems load straight into the Mix tab and stay ready to drag into Ableton Live.")
+                StatusText(kind: .idle, text: "Added stems preserve your existing track as a switchable chip on the Mix tab for instant A/B swapping.")
             case let .working(text):
                 StatusText(kind: .working, text: text)
             case let .failed(text):
