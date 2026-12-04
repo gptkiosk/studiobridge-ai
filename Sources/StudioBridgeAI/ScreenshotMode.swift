@@ -27,7 +27,8 @@ enum ScreenshotMode {
             for (tab, name) in tabs {
                 let size = NSSize(width: 980, height: 720)
                 let view = ConsoleView(bridge: scene.bridge, hub: scene.hub, session: scene.session, prompter: scene.prompter,
-                                       chords: scene.chords, splitter: scene.splitter, recording: scene.recording, coach: scene.coach, initialTab: tab, learnPiano: name == "learn-piano")
+                                       chords: scene.chords, splitter: scene.splitter, recording: scene.recording, coach: scene.coach,
+                                       stemLibrary: scene.stemLibrary, initialTab: tab, learnPiano: name == "learn-piano")
                     .frame(width: size.width, height: size.height)
                 let host = NSHostingView(rootView: view)
                 let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
@@ -62,6 +63,7 @@ enum ScreenshotMode {
         let splitter: SplitterSession
         let recording: RecordingSession
         let coach: CoachSession
+        let stemLibrary: StemLibrarySession
         let keep: Any
     }
 
@@ -187,7 +189,9 @@ enum ScreenshotMode {
         recording.setDrumKit(25)
         coach.demonstrate = false
         coach.toggle(.drums(0))
+        let stemLibrary = StemLibrarySession(secrets: secrets, root: projects)
+        bridge.link(stemLibrary: stemLibrary, hub: hub)
         return Scene(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter,
-                     recording: recording, coach: coach, keep: lyricsLink)
+                     recording: recording, coach: coach, stemLibrary: stemLibrary, keep: lyricsLink)
     }
 }

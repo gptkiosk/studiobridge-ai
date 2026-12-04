@@ -11,9 +11,11 @@ struct StudioSettingsSheet: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var session: SongSession
     @ObservedObject var splitter: SplitterSession
+    @ObservedObject var stemLibrary: StemLibrarySession
     @Binding var isPresented: Bool
 
     @State private var keyEntry = ""
+    @State private var freesoundKeyEntry = ""
     @State private var showModels = false
     @State private var splitterAddress = ""
     @State private var splitterSecret = ""
@@ -43,6 +45,7 @@ struct StudioSettingsSheet: View {
                     openRouterSection
                     audioSection
                     splitterSection
+                    stemLibrarySection
                     abletonSection
                 }
                 .padding(18)
@@ -233,6 +236,74 @@ struct StudioSettingsSheet: View {
                 }
             }
         }
+    }
+
+    // MARK: Stem Library & Freesound (BYOK)
+
+    private var stemLibrarySection: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("STEM LIBRARY & FREESOUND (BYOK)")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .tracking(1.1)
+                        .foregroundColor(Theme.accentGold)
+                    Spacer()
+                    if stemLibrary.hasFreesoundKey {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.good).frame(width: 7, height: 7)
+                            Text("Freesound connected")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(Theme.dim)
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text("Local folder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(Theme.dim)
+                        .frame(width: 76, alignment: .leading)
+                    Text(stemLibrary.libraryFolder.isEmpty ? "Not chosen (Splice, Loopcloud, Maschine…)" : stemLibrary.libraryFolder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(stemLibrary.libraryFolder.isEmpty ? Theme.faint : Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Button("Choose…") { self.chooseStemFolder() }
+                }
+                StudioDivider()
+                if stemLibrary.hasFreesoundKey {
+                    HStack {
+                        Text("Freesound.org API key is saved in your Mac's Keychain.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Theme.dim)
+                        Spacer()
+                        Button("Remove key") { self.stemLibrary.removeFreesoundKey() }
+                    }
+                } else {
+                    HStack(spacing: 8) {
+                        StudioSecureField(placeholder: "paste your free Freesound.org API key", text: $freesoundKeyEntry, onCommit: { self.saveFreesoundKey() })
+                        Button("Save key") { self.saveFreesoundKey() }
+                            .disabled(freesoundKeyEntry.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    private func chooseStemFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            stemLibrary.setLibraryFolder(url.path)
+        }
+    }
+
+    private func saveFreesoundKey() {
+        stemLibrary.saveFreesoundKey(freesoundKeyEntry)
+        freesoundKeyEntry = ""
     }
 
     // MARK: Ableton & MIDI Diagnostics

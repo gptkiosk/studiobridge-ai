@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let splitter: SplitterSession
     private let recording: RecordingSession
     private let coach: CoachSession
+    private let stemLibrary: StemLibrarySession
     private var folderLink: AnyCancellable?
     private var lyricsLink: AnyCancellable?
     private var clockLink: AnyCancellable?
@@ -33,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         splitter = SplitterSession(settings: config.splitter)
         recording = RecordingSession(hub: hub)
         coach = CoachSession(session: session)
+        stemLibrary = StemLibrarySession(settings: config.stemLibrary)
         super.init()
     }
 
@@ -71,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         session.restore()
         bridge.link(splitter: splitter, hub: hub, teleprompter: prompter)
+        bridge.link(stemLibrary: stemLibrary, hub: hub)
         splitter.importSetup(from: AppConfig.defaultURL.deletingLastPathComponent().appendingPathComponent("splitter-setup.json"))
         bridge.start()
         installTransportShortcuts()
@@ -226,7 +229,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.fullScreenPrimary]
         window.minSize = NSSize(width: 900, height: 660)
-        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach))
+        window.contentView = NSHostingView(rootView: ConsoleView(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter, recording: recording, coach: coach, stemLibrary: stemLibrary))
         window.delegate = self
         window.center()
         window.setFrameAutosaveName("StudioBridgeConsole3")

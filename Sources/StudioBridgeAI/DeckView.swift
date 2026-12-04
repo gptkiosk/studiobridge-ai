@@ -8,7 +8,10 @@ import UniformTypeIdentifiers
 struct DeckView: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
+    @ObservedObject var stemLibrary: StemLibrarySession
+    var projectFolder: URL? = nil
     var onOpenSettings: () -> Void = {}
+    @State private var showStemBrowser = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -17,10 +20,10 @@ struct DeckView: View {
             Card {
                 VStack(spacing: 11) {
                     ForEach(0..<AudioHub.audioSlots, id: \.self) { slot in
-                        StemRow(hub: self.hub, slot: slot)
+                        StemRow(hub: self.hub, stemLibrary: self.stemLibrary, projectFolder: self.projectFolder, slot: slot)
                     }
                     StudioDivider()
-                    SplitRow(hub: hub, splitter: splitter, onOpenSettings: onOpenSettings)
+                    SplitRow(hub: hub, splitter: splitter, onOpenSettings: onOpenSettings, onOpenStems: { self.showStemBrowser = true })
                     StudioDivider()
                     MetronomeRow(hub: hub, onOpenSettings: onOpenSettings)
                 }
@@ -36,11 +39,22 @@ struct DeckView: View {
             }
             Spacer(minLength: 0)
         }
+        .sheet(isPresented: $showStemBrowser) {
+            StemBrowserSheet(
+                library: self.stemLibrary,
+                hub: self.hub,
+                projectFolder: self.projectFolder,
+                onOpenSettings: self.onOpenSettings,
+                isPresented: self.$showStemBrowser
+            )
+        }
     }
 }
 
 private struct StemRow: View {
     @ObservedObject var hub: AudioHub
+    @ObservedObject var stemLibrary: StemLibrarySession
+    let projectFolder: URL?
     let slot: Int
     @State private var isTargeted = false
 
@@ -149,7 +163,15 @@ private struct StemRow: View {
             guard let provider = providers.first else { return false }
             _ = provider.loadObject(ofClass: URL.self) { url, _ in
                 guard let url = url else { return }
-                DispatchQueue.main.async { self.hub.load(url, into: self.slot) }
+                DispatchQueue.main.async {
+                    var isDir: ObjCBool = false
+                    let existsDir = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
+                    if existsDir || url.pathExtension.lowercased() == "zip" {
+                        self.stemLibrary.importPack(from: url, into: self.projectFolder)
+                    } else {
+                        self.hub.load(url, into: self.slot)
+                    }
+                }
             }
             return true
         }
@@ -173,6 +195,7 @@ private struct SplitRow: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
     let onOpenSettings: () -> Void
+    let onOpenStems: () -> Void
 
     private var isAlreadySplit: Bool {
         guard let file = hub.files[0] else { return false }
@@ -240,6 +263,14 @@ private struct SplitRow: View {
                 if !splitter.isConfigured {
                     Button("Set up splitter…") { self.onOpenSettings() }
                 }
+                Button(action: onOpenStems) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "square.and.arrow.down.on.square")
+                            .foregroundColor(Theme.accentGold)
+                        Text("Import / Browse Stems…")
+                    }
+                }
+                .help("Import a .zip or folder of stems, browse your Splice/Loopcloud/Maschine folder, or search Freesound.org")
             }
 
             if !splitter.parts.isEmpty {

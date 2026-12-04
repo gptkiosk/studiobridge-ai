@@ -33,6 +33,8 @@ public struct AppConfig: Codable, Equatable {
     public var song = SongSettings()
     /// The stem splitter service. Its secret is in the Keychain, not here.
     public var splitter = SplitterSettings()
+    /// Local stem library folder (Splice, Loopcloud, Maschine, etc.). API keys live in Keychain.
+    public var stemLibrary = StemLibrarySettings()
 
     public static let `default` = AppConfig()
 
@@ -54,6 +56,7 @@ public struct AppConfig: Codable, Equatable {
         deck = try values.decodeIfPresent(DeckSettings.self, forKey: .deck) ?? fallback.deck
         song = try values.decodeIfPresent(SongSettings.self, forKey: .song) ?? fallback.song
         splitter = try values.decodeIfPresent(SplitterSettings.self, forKey: .splitter) ?? fallback.splitter
+        stemLibrary = try values.decodeIfPresent(StemLibrarySettings.self, forKey: .stemLibrary) ?? fallback.stemLibrary
         // A hand-edited list of the wrong length would leave pads without a note or an action.
         if padNotes.count != PadMapper.padCount { padNotes = fallback.padNotes }
         if padActions.count != PadMapper.padCount { padActions = fallback.padActions }

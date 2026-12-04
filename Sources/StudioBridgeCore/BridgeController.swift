@@ -169,6 +169,48 @@ public final class BridgeController: ObservableObject {
         }
     }
 
+    /// Connects the stem library: imported stem packs fill the three Mix rows with switchable
+    /// instrument layers and apply any BPM/key detected from filenames.
+    public func link(stemLibrary: StemLibrarySession, hub: AudioHub) {
+        stemLibrary.onSettingsChanged = { [weak self] settings in
+            guard let self = self, settings != self.config.stemLibrary else { return }
+            self.config.stemLibrary = settings
+            self.save()
+        }
+        stemLibrary.onSingleLoaded = { [weak hub] file, slot in
+            hub?.load(file, into: slot)
+        }
+        stemLibrary.onPackImported = { [weak self, weak hub] pack in
+            guard let hub = hub else { return }
+            if let first = pack.backing.first {
+                hub.load(first, into: StemKind.backing.rawValue)
+                if pack.backing.count > 1 {
+                    hub.setLayers(pack.backing, slot: StemKind.backing.rawValue)
+                }
+            } else {
+                hub.clear(slot: StemKind.backing.rawValue)
+            }
+            if let first = pack.rhythm.first {
+                hub.load(first, into: StemKind.rhythm.rawValue)
+                if pack.rhythm.count > 1 {
+                    hub.setLayers(pack.rhythm, slot: StemKind.rhythm.rawValue)
+                }
+            } else {
+                hub.clear(slot: StemKind.rhythm.rawValue)
+            }
+            if let first = pack.vocals.first {
+                hub.load(first, into: StemKind.vocals.rawValue)
+                if pack.vocals.count > 1 {
+                    hub.setLayers(pack.vocals, slot: StemKind.vocals.rawValue)
+                }
+            } else {
+                hub.clear(slot: StemKind.vocals.rawValue)
+            }
+            if let bpm = pack.bpm { hub.setBPM(bpm) }
+            if let key = pack.key { self?.setKey(key) }
+        }
+    }
+
     /// Lets the teleprompter keep pad 4's light in step.
     public func setLyricsScrolling(_ on: Bool) {
         if lyricsScrolling != on { lyricsScrolling = on }
