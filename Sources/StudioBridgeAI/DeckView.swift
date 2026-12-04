@@ -167,25 +167,63 @@ private struct StemRow: View {
 }
 
 /// Sends the song in the Backing track row to the splitter and shows the result.
+/// Refuses to re-split an already-split `Backing.wav` (which has no vocals); instead,
+/// if the original unsplit song exists beside the parts folder, it re-splits that original file.
 private struct SplitRow: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var splitter: SplitterSession
     let onOpenSettings: () -> Void
 
+    private var isAlreadySplit: Bool {
+        guard let file = hub.files[0] else { return false }
+        let isBackingName = file.lastPathComponent.lowercased() == "backing.wav"
+        let inPartsFolder = file.deletingLastPathComponent().lastPathComponent.hasSuffix(" parts")
+        let hasOtherStems = (hub.files[1] != nil || hub.files[2] != nil)
+        return isBackingName && (inPartsFolder || hasOtherStems)
+    }
+
+    /// The file to send to the splitter: either the unsplit track in slot 0, or the original
+    /// unsplit song beside `<name> parts/` when the deck already holds split stems.
+    private var splitSource: URL? {
+        guard let file = hub.files[0] else { return nil }
+        guard isAlreadySplit else { return file }
+        let folder = file.deletingLastPathComponent()
+        let folderName = folder.lastPathComponent
+        guard folderName.hasSuffix(" parts") else { return nil }
+        let baseName = String(folderName.dropLast(" parts".count))
+        let parent = folder.deletingLastPathComponent()
+        for ext in ["mp3", "wav", "m4a", "aiff", "flac"] {
+            let candidate = parent.appendingPathComponent(baseName + "." + ext)
+            if FileManager.default.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private var buttonTitle: String {
+        if !isAlreadySplit { return "Split song into parts" }
+        return splitSource != nil ? "Re-split original song" : "Already split"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 12) {
                 Button(action: {
-                    if let file = self.hub.files[0] { self.splitter.split(file) }
+                    if let source = self.splitSource { self.splitter.split(source) }
                 }) {
                     HStack(spacing: 5) {
-                        Image(systemName: "scissors")
-                        Text("Split song into parts").font(.system(size: 12.5, weight: .bold))
+                        Image(systemName: isAlreadySplit && splitSource == nil ? "checkmark.circle.fill" : "scissors")
+                        Text(buttonTitle).font(.system(size: 12.5, weight: .bold))
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
-                .disabled(hub.files[0] == nil || splitter.isWorking || !splitter.isConfigured)
-                .help("Splits the song in the Backing track row into backing, rhythm and vocals")
+                .disabled(splitSource == nil || splitter.isWorking || !splitter.isConfigured)
+                .help(isAlreadySplit
+                      ? (splitSource != nil
+                         ? "Re-splits the original unsplit song file instead of the already-split Backing track"
+                         : "This song is already split into Backing, Rhythm and Vocals. Drop a new full song into Backing track to split it.")
+                      : "Splits the song in the Backing track row into backing, rhythm and vocals")
 
                 StudioCheckbox(
                     title: "Each instrument too",
