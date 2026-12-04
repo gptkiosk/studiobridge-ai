@@ -121,4 +121,50 @@ final class VoiceToStemTests: XCTestCase {
         XCTAssertEqual(looped[2].time, 2.0, accuracy: 0.001)
         XCTAssertEqual(looped[3].time, 2.5, accuracy: 0.001)
     }
+
+    func testQuietHiHatDetectedBetweenLoudKicks() {
+        let rate = 44_100.0
+        var samples = [Float](repeating: 0, count: Int(rate * 1.6))
+
+        // Loud kick at 0.05s (amplitude 0.95)
+        for i in 0..<Int(0.11 * rate) {
+            let t = Double(i) / rate
+            samples[Int(0.05 * rate) + i] += Float(exp(-t * 25.0)) * 0.95 * Float(sin(2.0 * Double.pi * 88.0 * t))
+        }
+        // Very quiet crisp hi-hat at 0.55s (amplitude 0.06 — 15x quieter than kick!)
+        for i in 0..<Int(0.05 * rate) {
+            let t = Double(i) / rate
+            samples[Int(0.55 * rate) + i] += Float(exp(-t * 50.0)) * 0.06 * Float(sin(2.0 * Double.pi * 7200.0 * t))
+        }
+        // Loud kick at 1.05s (amplitude 0.95)
+        for i in 0..<Int(0.11 * rate) {
+            let t = Double(i) / rate
+            samples[Int(1.05 * rate) + i] += Float(exp(-t * 25.0)) * 0.95 * Float(sin(2.0 * Double.pi * 88.0 * t))
+        }
+
+        let result = VoiceToStem.analyzeBeatbox(samples: samples, sampleRate: rate, bpm: 120, quantize: .off, sensitivity: 0.68, micBoost: 1.5)
+        XCTAssertEqual(result.drumHits.count, 3, "Quiet hi-hat between loud kicks should not be dropped")
+        XCTAssertEqual(result.drumHits[0].pad, 0)
+        XCTAssertTrue(result.drumHits[1].pad == 2 || result.drumHits[1].pad == 3, "Quiet crisp hit should classify as Hi-Hat")
+        XCTAssertEqual(result.drumHits[2].pad, 0)
+    }
+
+    func testGaplessExactDurationRenderHasNoTrailingDeadAir() throws {
+        try XCTSkipUnless(DrumKit.isAvailable, "macOS gs_instruments.dls not available on this host")
+        let dir = try makeTempDir()
+        let drumURL = dir.appendingPathComponent("loop-drums.wav")
+        let melodyURL = dir.appendingPathComponent("loop-melody.wav")
+
+        let hits = [DrumHit(time: 0.0, pad: 0, velocity: 100), DrumHit(time: 0.5, pad: 1, velocity: 95)]
+        try DrumKit.render(hits, to: drumURL, kit: 0, exactDuration: 2.0)
+        let drumFile = try AVAudioFile(forReading: drumURL)
+        let drumSec = Double(drumFile.length) / drumFile.processingFormat.sampleRate
+        XCTAssertEqual(drumSec, 2.0, accuracy: 0.02, "Drum loop should end cleanly on exact bar boundary")
+
+        let notes = [MelodyNote(id: 0, start: 0.0, duration: 0.5, midiNote: 60, velocity: 96)]
+        try VoiceToStem.renderMelody(notes: notes, instrument: .grandPiano, to: melodyURL, exactDuration: 2.0)
+        let melodyFile = try AVAudioFile(forReading: melodyURL)
+        let melodySec = Double(melodyFile.length) / melodyFile.processingFormat.sampleRate
+        XCTAssertEqual(melodySec, 2.0, accuracy: 0.02, "Melody loop should end cleanly on exact bar boundary")
+    }
 }

@@ -16,7 +16,7 @@ public enum VoiceStemMode: String, Codable, CaseIterable {
 
     public var subtitle: String {
         switch self {
-        case .beatbox: return "Beatbox \"boom – tss – kah\" into a drum groove"
+        case .beatbox: return "Beatbox a groove — adapts to your voice & mic tone"
         case .melody: return "Hum or sing a tune into piano, bass, guitar, or synth"
         }
     }
@@ -118,7 +118,26 @@ public struct VoiceAnalysisResult: Equatable {
 /// Converts a recorded voice clip into either a Drum groove (Beatbox → Drums) or a melodic
 /// instrumental stem (Hum → Piano / Bass / Guitar / Synth), and renders it to WAV + MIDI.
 public enum VoiceToStem {
-    // MARK: - Reading Mono Samples
+    /// The drum pads exposed in the beatbox classifier and clickable hit editor.
+    public static let beatboxPads: [(pad: Int, label: String)] = [
+        (0, "Kick"),
+        (1, "Snare"),
+        (2, "Closed Hat"),
+        (3, "Open Hat"),
+        (8, "Clap"),
+        (5, "Tom"),
+    ]
+
+    /// Next drum pad in the cycle when the user clicks a hit in the preview.
+    public static func nextBeatboxPad(after pad: Int) -> Int {
+        let order = beatboxPads.map { $0.pad }
+        if let idx = order.firstIndex(of: pad) {
+            return order[(idx + 1) % order.count]
+        }
+        return order[0]
+    }
+
+    // MARK: - Reading & Pre-conditioning Mono Samples
 
     /// Loads any audio file readable by AVAudioFile into mono Float samples + sample rate.
     public static func loadMonoSamples(from url: URL) throws -> (samples: [Float], sampleRate: Double) {
@@ -140,7 +159,18 @@ public enum VoiceToStem {
         if chCount == 1 {
             return (Array(UnsafeBufferPointer(start: channels[0], count: n)), format.sampleRate)
         }
+        // Pick the stronger channel or average cleanly so a mono mic plugged into one side
+        // of a stereo USB mixer (like Yamaha MG10XU) doesn't lose 6 dB of level.
         var mono = [Float](repeating: 0, count: n)
+        var chPeaks = [Float](repeating: 0, count: chCount)
+        for ch in 0..<chCount {
+            vDSP_maxmgv(channels[ch], 1, &chPeaks[ch], vDSP_Length(n))
+        }
+        let maxPeak = chPeaks.max() ?? 0
+        if chCount == 2 && maxPeak > 0 && min(chPeaks[0], chPeaks[1]) < maxPeak * 0.15 {
+            let active = chPeaks[0] >= chPeaks[1] ? 0 : 1
+            return (Array(UnsafeBufferPointer(start: channels[active], count: n)), format.sampleRate)
+        }
         let scale = 1.0 / Float(chCount)
         for ch in 0..<chCount {
             var factor = scale
@@ -149,80 +179,209 @@ public enum VoiceToStem {
         return (mono, format.sampleRate)
     }
 
-    // MARK: - Beatbox → Drums
+    /// Removes DC offset, applies user mic boost (`gain`), and gently normalizes quiet recordings
+    /// without letting a single loud pop crush softer hits.
+    static func prepareSamples(_ raw: [Float], gain: Float = 1.0) -> [Float] {
+        guard !raw.isEmpty else { return raw }
+        let n = vDSP_Length(raw.count)
+        var mean: Float = 0
+        vDSP_meanv(raw, 1, &mean, n)
+        var centered = [Float](repeating: 0, count: raw.count)
+        var negMean = -mean
+        vDSP_vsadd(raw, 1, &negMean, &centered, 1, n)
 
-    /// Detects vocal drum hits ("boom", "kah", "tss") and classifies them into Kick (pad 0),
-    /// Snare (pad 1), Closed Hat (pad 2), or Open Hat (pad 3).
+        var peak: Float = 0
+        vDSP_maxmgv(centered, 1, &peak, n)
+        guard peak > 1e-5 else { return centered }
+
+        // Auto-lift quiet recordings toward 0.75 peak, multiplied by user mic boost, with soft limiting
+        let autoLift: Float = peak < 0.45 ? min(6.0, 0.75 / peak) : 1.0
+        let totalGain = autoLift * min(max(gain, 0.5), 4.0)
+        if abs(totalGain - 1.0) < 0.01 { return centered }
+
+        var out = [Float](repeating: 0, count: raw.count)
+        for i in 0..<raw.count {
+            let x = centered[i] * totalGain
+            // Soft tanh-like saturation above 0.9 so boosted quiet hits stay clean without hard clipping
+            if abs(x) > 0.9 {
+                out[i] = x > 0 ? 0.9 + 0.1 * tanh((x - 0.9) * 2.0) : -0.9 + 0.1 * tanh((x + 0.9) * 2.0)
+            } else {
+                out[i] = x
+            }
+        }
+        return out
+    }
+
+    // MARK: - Beatbox → Drums (Multi-band Adaptive Onset + Self-Calibrating Classifier)
+
+    private struct HitFeatures {
+        let startSample: Int
+        let time: Double
+        let rms: Float
+        let lowRatio: Double
+        let midRatio: Double
+        let highRatio: Double
+        let zcr: Double
+        let brightness: Double
+        let tailRatio: Double
+        let isTonal: Bool
+    }
+
+    /// Detects vocal drum hits using multi-band log-compressed onset flux (so quiet "tss" hi-hats
+    /// are caught right alongside loud "boom" kicks) and self-calibrates across the take to map
+    /// each sound to the closest drum: Kick, Snare, Closed Hat, Open Hat, Clap, or Tom.
     public static func analyzeBeatbox(
-        samples: [Float],
+        samples rawSamples: [Float],
         sampleRate: Double,
         bpm: Int,
         quantize: QuantizeGrid = .sixteenth,
-        sensitivity: Float = 0.5
+        sensitivity: Float = 0.65,
+        micBoost: Float = 1.0
     ) -> VoiceAnalysisResult {
-        guard !samples.isEmpty, sampleRate > 0 else { return VoiceAnalysisResult() }
+        guard !rawSamples.isEmpty, sampleRate > 0 else { return VoiceAnalysisResult() }
+        let samples = prepareSamples(rawSamples, gain: micBoost)
         let totalSeconds = Double(samples.count) / sampleRate
-        let hop = max(64, Int(sampleRate * 0.010))       // 10 ms hop
-        let win = max(hop * 2, Int(sampleRate * 0.020))  // 20 ms window
+        let hop = max(64, Int(sampleRate * 0.006))       // 6 ms hop for crisp transient timing
+        let win = max(hop * 2, Int(sampleRate * 0.016))  // 16 ms window
         guard samples.count >= win else { return VoiceAnalysisResult(duration: totalSeconds) }
 
-        // 1. Short-time RMS envelope
-        let frameCount = (samples.count - win) / hop + 1
-        var rms = [Float](repeating: 0, count: frameCount)
-        var peakRMS: Float = 0
-        samples.withUnsafeBufferPointer { ptr in
-            guard let base = ptr.baseAddress else { return }
-            for i in 0..<frameCount {
-                var val: Float = 0
-                vDSP_rmsqv(base + i * hop, 1, &val, vDSP_Length(win))
-                rms[i] = val
-                if val > peakRMS { peakRMS = val }
-            }
+        // Pre-filter into Low (< 280 Hz) and High (> 2200 Hz) bands so crisp hi-hats have their own onset track
+        let dt = 1.0 / sampleRate
+        let lowAlpha = Float(dt / (1.0 / (2.0 * Double.pi * 280.0) + dt))
+        let highRC = 1.0 / (2.0 * Double.pi * 2200.0)
+        let highAlpha = Float(highRC / (highRC + dt))
+
+        var lowBand = [Float](repeating: 0, count: samples.count)
+        var highBand = [Float](repeating: 0, count: samples.count)
+        var lp: Float = 0
+        var hp: Float = 0
+        var prevIn: Float = samples[0]
+        for i in 0..<samples.count {
+            let x = samples[i]
+            lp = lp + lowAlpha * (x - lp)
+            hp = highAlpha * (hp + x - prevIn)
+            prevIn = x
+            lowBand[i] = lp
+            highBand[i] = hp
         }
-        guard peakRMS > 0.008 else {
+
+        let frameCount = (samples.count - win) / hop + 1
+        var fullRMS = [Float](repeating: 0, count: frameCount)
+        var logFull = [Float](repeating: 0, count: frameCount)
+        var logLow = [Float](repeating: 0, count: frameCount)
+        var logHigh = [Float](repeating: 0, count: frameCount)
+        var peakRMS: Float = 0
+
+        for i in 0..<frameCount {
+            let offset = i * hop
+            var rFull: Float = 0
+            var rLow: Float = 0
+            var rHigh: Float = 0
+            samples.withUnsafeBufferPointer { p in
+                vDSP_rmsqv(p.baseAddress! + offset, 1, &rFull, vDSP_Length(win))
+            }
+            lowBand.withUnsafeBufferPointer { p in
+                vDSP_rmsqv(p.baseAddress! + offset, 1, &rLow, vDSP_Length(win))
+            }
+            highBand.withUnsafeBufferPointer { p in
+                vDSP_rmsqv(p.baseAddress! + offset, 1, &rHigh, vDSP_Length(win))
+            }
+            fullRMS[i] = rFull
+            if rFull > peakRMS { peakRMS = rFull }
+            // Log compression lifts quiet sibilant hi-hats relative to booming kicks
+            logFull[i] = log1p(35.0 * rFull)
+            logLow[i] = log1p(35.0 * rLow)
+            logHigh[i] = log1p(55.0 * rHigh)
+        }
+
+        guard peakRMS > 0.004 else {
             return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
         }
 
-        // 2. Positive energy flux (onset curve)
+        // Multi-band positive onset flux (max of broadband, low-end, and boosted high-end flux)
         var flux = [Float](repeating: 0, count: frameCount)
         for i in 1..<frameCount {
-            flux[i] = max(0, rms[i] - rms[i - 1])
-        }
-        var maxFlux: Float = 0
-        vDSP_maxv(flux, 1, &maxFlux, vDSP_Length(frameCount))
-        guard maxFlux > 0 else {
-            return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
+            let df = max(0, logFull[i] - logFull[i - 1])
+            let dl = max(0, logLow[i] - logLow[i - 1])
+            let dh = max(0, logHigh[i] - logHigh[i - 1])
+            flux[i] = max(df, max(dl, dh * 1.15))
         }
 
-        // Sensitivity 0...1 maps threshold from 0.24 (strict) down to 0.07 (sensitive)
+        // Noise floor from the quietest 15% of frames, capped so continuous dense beatboxing isn't treated as noise
+        let sortedRMS = fullRMS.sorted()
+        let rawFloor = sortedRMS[min(sortedRMS.count - 1, Int(Double(sortedRMS.count) * 0.15))]
+        let noiseFloor = min(rawFloor, peakRMS * 0.10)
+
+        // Sensitivity 0...1 controls how far above local average & noise floor an onset must rise
         let sens = min(max(sensitivity, 0), 1)
-        let fluxThreshold = max(maxFlux * (0.24 - sens * 0.17), 0.004)
-        let minRMS = max(peakRMS * (0.14 - sens * 0.08), 0.010)
-        let minGapFrames = max(1, Int(0.085 / (Double(hop) / sampleRate))) // 85 ms minimum between hits
+        let localMult: Float = 2.6 - sens * 1.65        // 2.6x (strict) down to 0.95x (very sensitive)
+        let minFluxAbs: Float = 0.22 - sens * 0.18      // 0.22 down to 0.04
+        let minRMSAbs: Float = max(noiseFloor * (2.6 - sens * 1.4), 0.004)
+        let minGapFrames = max(1, Int(0.062 / (Double(hop) / sampleRate))) // 62 ms (catches 16th-note rolls)
+        let localRadius = max(4, Int(0.18 / (Double(hop) / sampleRate)))   // ±180 ms local adaptive window
 
-        var hits: [DrumHit] = []
+        var detectedFeatures: [HitFeatures] = []
         var lastHitFrame = -minGapFrames
 
         for i in 1..<(frameCount - 1) {
             guard i - lastHitFrame >= minGapFrames else { continue }
-            guard flux[i] >= fluxThreshold,
+            guard flux[i] >= minFluxAbs,
                   flux[i] >= flux[i - 1],
-                  flux[i] >= flux[i + 1],
-                  rms[i] >= minRMS else { continue }
+                  flux[i] >= flux[i + 1] else { continue }
 
-            // Analyze a 45 ms window starting at the onset
+            // Peak RMS in the immediate 24 ms attack
+            let attackEnd = min(frameCount - 1, i + 4)
+            var hitRMS = fullRMS[i]
+            for k in i...attackEnd where fullRMS[k] > hitRMS { hitRMS = fullRMS[k] }
+            guard hitRMS >= minRMSAbs else { continue }
+
+            // Local adaptive flux average so quiet hats after a loud kick still trigger cleanly
+            let lo = max(0, i - localRadius)
+            let hi = min(frameCount - 1, i + localRadius)
+            var localSum: Float = 0
+            for k in lo...hi { localSum += flux[k] }
+            let localMean = localSum / Float(hi - lo + 1)
+            guard flux[i] >= localMean * localMult + 0.02 else { continue }
+
             let startSample = i * hop
-            let sliceLen = min(Int(sampleRate * 0.045), samples.count - startSample)
+            let sliceLen = min(Int(sampleRate * 0.048), samples.count - startSample)
             guard sliceLen >= 64 else { continue }
-            let pad = classifyDrumSound(samples: samples, start: startSample, length: sliceLen, sampleRate: sampleRate, rmsEnvelope: rms, onsetFrame: i)
-            let normAmp = min(max(rms[i] / peakRMS, 0.15), 1.0)
-            let velocity = UInt8(min(125, max(58, Int(55 + normAmp * 68))))
-            let time = Double(startSample) / sampleRate
-            hits.append(DrumHit(time: time, pad: pad, velocity: velocity))
+
+            let feat = extractHitFeatures(
+                samples: samples,
+                lowBand: lowBand,
+                highBand: highBand,
+                start: startSample,
+                length: sliceLen,
+                sampleRate: sampleRate,
+                fullRMS: fullRMS,
+                onsetFrame: i,
+                hop: hop,
+                hitRMS: hitRMS
+            )
+            detectedFeatures.append(feat)
             lastHitFrame = i
         }
 
-        // Shift so the groove starts cleanly near beat 1 if there was leading silence > 0.15s
+        guard !detectedFeatures.isEmpty else {
+            return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
+        }
+
+        // Self-calibrating classification across all hits in this take
+        let pads = classifyTakeHits(detectedFeatures)
+
+        // Normalize velocities cleanly (using 90th-percentile hit RMS so one pop doesn't make everything quiet)
+        let sortedHitRMS = detectedFeatures.map { $0.rms }.sorted()
+        let refRMS = max(sortedHitRMS[min(sortedHitRMS.count - 1, Int(Double(sortedHitRMS.count) * 0.85))], 0.01)
+
+        var hits: [DrumHit] = []
+        for (idx, feat) in detectedFeatures.enumerated() {
+            let normAmp = min(max(feat.rms / refRMS, 0.25), 1.0)
+            let velocity = UInt8(min(124, max(68, Int(62 + normAmp * 60))))
+            hits.append(DrumHit(time: feat.time, pad: pads[idx], velocity: velocity))
+        }
+
+        // Trim leading silence > 0.15s to nearest beat so the groove starts right on beat 1
         if let firstTime = hits.first?.time, firstTime > 0.15 {
             let beat = 60.0 / Double(max(bpm, 40))
             let trim = floor(firstTime / beat) * beat
@@ -233,7 +392,6 @@ public enum VoiceToStem {
 
         if quantize != .off {
             hits = DrumKit.snap(hits, bpm: bpm, division: quantize.rawValue)
-            // Deduplicate identical pad hits that snapped onto the exact same step
             var deduped: [DrumHit] = []
             for hit in hits {
                 if let idx = deduped.firstIndex(where: { $0.pad == hit.pad && abs($0.time - hit.time) < 0.01 }) {
@@ -245,89 +403,147 @@ public enum VoiceToStem {
             hits = deduped.sorted { $0.time < $1.time }
         }
 
-        let endTime = max(hits.last?.time ?? 0, min(totalSeconds, (hits.last?.time ?? 0) + 0.5))
+        let endTime = max(hits.last?.time ?? 0, min(totalSeconds, (hits.last?.time ?? 0) + 0.35))
         let bars = barsFor(seconds: max(endTime, 0.5), bpm: bpm)
         let barLength = DeckMath.barDuration(bpm: max(bpm, 40))
         return VoiceAnalysisResult(drumHits: hits, duration: Double(bars) * barLength, bars: bars)
     }
 
-    /// Classifies a short vocal percussion transient into Kick (0), Snare (1), Closed Hat (2), or Open Hat (3).
-    private static func classifyDrumSound(
+    private static func extractHitFeatures(
         samples: [Float],
+        lowBand: [Float],
+        highBand: [Float],
         start: Int,
         length: Int,
         sampleRate: Double,
-        rmsEnvelope: [Float],
-        onsetFrame: Int
-    ) -> Int {
-        // 1. Zero-crossing rate (sibilants like "tss" / "ch" have high ZCR > 0.16)
+        fullRMS: [Float],
+        onsetFrame: Int,
+        hop: Int,
+        hitRMS: Float
+    ) -> HitFeatures {
         var crossings = 0
-        for idx in (start + 1)..<(start + length) {
-            if (samples[idx] >= 0 && samples[idx - 1] < 0) || (samples[idx] < 0 && samples[idx - 1] >= 0) {
-                crossings += 1
-            }
-        }
-        let zcr = Double(crossings) / Double(length)
-
-        // 2. Simple 1-pole low-pass (~260 Hz) and high-pass (~2400 Hz) band energy ratios
-        let dt = 1.0 / sampleRate
-        let lowAlpha = Float(dt / (1.0 / (2.0 * Double.pi * 260.0) + dt))
-        let highRC = 1.0 / (2.0 * Double.pi * 2400.0)
-        let highAlpha = Float(highRC / (highRC + dt))
-
-        var lp: Float = 0
-        var hp: Float = 0
-        var prevIn: Float = samples[start]
-        var totalEnergy: Float = 0
-        var lowEnergy: Float = 0
-        var highEnergy: Float = 0
+        var totalE: Double = 0
+        var lowE: Double = 0
+        var highE: Double = 0
 
         for idx in start..<(start + length) {
-            let x = samples[idx]
-            lp = lp + lowAlpha * (x - lp)
-            hp = highAlpha * (hp + x - prevIn)
-            prevIn = x
-            totalEnergy += x * x
-            lowEnergy += lp * lp
-            highEnergy += hp * hp
+            if idx > start {
+                if (samples[idx] >= 0 && samples[idx - 1] < 0) || (samples[idx] < 0 && samples[idx - 1] >= 0) {
+                    crossings += 1
+                }
+            }
+            let x = Double(samples[idx])
+            let l = Double(lowBand[idx])
+            let h = Double(highBand[idx])
+            totalE += x * x
+            lowE += l * l
+            highE += h * h
         }
 
-        guard totalEnergy > 1e-8 else { return 0 }
-        let lowRatio = lowEnergy / totalEnergy
-        let highRatio = highEnergy / totalEnergy
+        let safeTotal = max(totalE, 1e-9)
+        let lowRatio = min(1.0, lowE / safeTotal)
+        let highRatio = min(1.0, highE / safeTotal)
+        let midRatio = max(0.0, 1.0 - lowRatio - highRatio)
+        let zcr = Double(crossings) / Double(length)
 
-        // High-frequency crisp sound -> Hi-Hat (open if tail stays loud > 120ms)
-        if zcr > 0.15 || highRatio > 0.38 {
-            let tailFrame = min(rmsEnvelope.count - 1, onsetFrame + 12)
-            let isLongTail = tailFrame > onsetFrame + 6 && rmsEnvelope[tailFrame] > rmsEnvelope[onsetFrame] * 0.42
-            return isLongTail ? 3 : 2 // Open hat vs Closed hat
+        // Composite brightness score (0 = deep bass thump, 1 = bright airy hiss)
+        let brightness = min(1.0, highRatio * 0.65 + min(1.0, zcr / 0.28) * 0.35)
+
+        // Tail ratio at ~100 ms after onset (distinguishes Open Hat / Tom from tight Closed Hat / Clap)
+        let tailOffsetFrames = max(4, Int(0.10 / (Double(hop) / sampleRate)))
+        let tailFrame = min(fullRMS.count - 1, onsetFrame + tailOffsetFrames)
+        let tailRatio = hitRMS > 1e-5 ? Double(fullRMS[tailFrame] / hitRMS) : 0
+
+        // Check if this hit has a clear vocal pitch (100–360 Hz -> pitched mouth-tom like "doom"/"bom")
+        let tonalLen = min(length, Int(sampleRate * 0.036))
+        let isTonal: Bool
+        if tonalLen >= 256 && lowRatio < 0.65 && highRatio < 0.25 {
+            if let f = detectPitchYIN(samples: samples, start: start, length: tonalLen, sampleRate: sampleRate) {
+                isTonal = (f >= 110 && f <= 380)
+            } else {
+                isTonal = false
+            }
+        } else {
+            isTonal = false
         }
-        // Strong low-end + low ZCR -> Kick
-        if lowRatio > 0.36 && zcr < 0.08 {
-            return 0 // Kick
-        }
-        // Punchy mid-band -> Snare
-        return 1
+
+        return HitFeatures(
+            startSample: start,
+            time: Double(start) / sampleRate,
+            rms: hitRMS,
+            lowRatio: lowRatio,
+            midRatio: midRatio,
+            highRatio: highRatio,
+            zcr: zcr,
+            brightness: brightness,
+            tailRatio: tailRatio,
+            isTonal: isTonal
+        )
     }
 
-    // MARK: - Hum / Sing → Melody
+    /// Classifies all hits in a take using both acoustic physics AND relative adaptation to the
+    /// singer's own voice range & mic EQ, so it stays graceful across different voices/microphones.
+    private static func classifyTakeHits(_ features: [HitFeatures]) -> [Int] {
+        guard !features.isEmpty else { return [] }
 
-    /// Tracks vocal pitch over time, segments into notes, optionally snaps to key and beat grid,
-    /// and optionally generates matching accompaniment chords.
+        // Compute take-relative brightness & bass percentiles when there are multiple hits
+        let sortedBright = features.map { $0.brightness }.sorted()
+        let sortedLow = features.map { $0.lowRatio }.sorted()
+        let medianBright = sortedBright[sortedBright.count / 2]
+        let brightSpan = max(0.12, (sortedBright.last ?? 0.5) - (sortedBright.first ?? 0.0))
+        let medianLow = sortedLow[sortedLow.count / 2]
+        let hasContrast = features.count >= 3 && brightSpan > 0.18
+
+        return features.map { f in
+            // 1. Clearly crisp / sibilant high-frequency hit -> Closed Hat (2) or Open Hat (3)
+            let isHighAbsolute = f.zcr > 0.145 || f.highRatio > 0.36
+            let isHighRelative = hasContrast && (f.brightness > medianBright + brightSpan * 0.28) && (f.zcr > 0.095 || f.highRatio > 0.22)
+            if isHighAbsolute || isHighRelative {
+                return f.tailRatio > 0.34 ? 3 : 2
+            }
+
+            // 2. Deep low-end thump -> Kick (0)
+            let isLowAbsolute = f.lowRatio > 0.36 && f.zcr < 0.085
+            let isLowRelative = hasContrast && (f.lowRatio > medianLow + 0.14) && (f.brightness < medianBright - brightSpan * 0.12) && f.zcr < 0.10
+            if isLowAbsolute || isLowRelative {
+                return 0
+            }
+
+            // 3. Pitched resonant mid-low mouth drum ("dum", "bom") -> Mid Tom (5)
+            if f.isTonal && f.tailRatio > 0.22 && f.lowRatio > 0.16 && f.zcr < 0.09 {
+                return 5
+            }
+
+            // 4. Dry, sharp mid-high snap/pop -> Clap (8)
+            if f.highRatio > 0.20 && f.zcr > 0.10 && f.tailRatio < 0.18 {
+                return 8
+            }
+
+            // 5. Punchy mid-band burst ("kah", "pf", "pah") -> Snare (1)
+            return 1
+        }
+    }
+
+    // MARK: - Hum / Sing → Melody (Noise-Floor Gate + Smooth Legato Segmentation)
+
+    /// Tracks vocal pitch over time, segments smoothly into notes (merging brief vibrato/breath dips),
+    /// optionally snaps to key and beat grid, and optionally generates matching accompaniment chords.
     public static func analyzeMelody(
-        samples: [Float],
+        samples rawSamples: [Float],
         sampleRate: Double,
         bpm: Int,
         key: MusicalKey = MusicalKey(),
         snapToKey: Bool = true,
         quantize: QuantizeGrid = .eighth,
         octaveShift: Int = 0,
-        addChords: Bool = false
+        addChords: Bool = false,
+        micBoost: Float = 1.0
     ) -> VoiceAnalysisResult {
-        guard !samples.isEmpty, sampleRate > 0 else { return VoiceAnalysisResult() }
+        guard !rawSamples.isEmpty, sampleRate > 0 else { return VoiceAnalysisResult() }
+        let samples = prepareSamples(rawSamples, gain: micBoost)
         let totalSeconds = Double(samples.count) / sampleRate
         let win = max(512, Int(sampleRate * 0.042)) // ~42 ms window (captures down to ~72 Hz)
-        let hop = max(128, Int(sampleRate * 0.015)) // 15 ms hop
+        let hop = max(128, Int(sampleRate * 0.014)) // 14 ms hop
         guard samples.count >= win else { return VoiceAnalysisResult(duration: totalSeconds) }
 
         let frameCount = (samples.count - win) / hop + 1
@@ -342,34 +558,47 @@ public enum VoiceToStem {
                 if val > peakRMS { peakRMS = val }
             }
         }
-        guard peakRMS > 0.008 else {
+        guard peakRMS > 0.004 else {
             return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
         }
 
-        let gate = max(peakRMS * 0.14, 0.008)
+        // Noise-floor-relative gate with hysteresis, capped so continuous singing isn't treated as noise
+        let sortedRMS = frameRMS.sorted()
+        let rawFloor = sortedRMS[min(sortedRMS.count - 1, Int(Double(sortedRMS.count) * 0.10))]
+        let noiseFloor = min(rawFloor, peakRMS * 0.10)
+        let startGate = max(noiseFloor * 1.8, min(peakRMS * 0.08, 0.015), 0.005)
+        let sustainGate = startGate * 0.62
+
         var rawMidi = [Int?](repeating: nil, count: frameCount)
+        var active = false
 
         for i in 0..<frameCount {
-            guard frameRMS[i] >= gate else { continue }
+            let threshold = active ? sustainGate : startGate
+            guard frameRMS[i] >= threshold else {
+                active = false
+                continue
+            }
             if let freq = detectPitchYIN(samples: samples, start: i * hop, length: win, sampleRate: sampleRate) {
                 let exact = 69.0 + 12.0 * log2(freq / 440.0)
-                let rounded = Int(exact.rounded())
+                var rounded = Int(exact.rounded())
                 if rounded >= 36 && rounded <= 92 {
+                    if snapToKey {
+                        rounded = snapNoteToKey(rounded, key: key)
+                    }
                     rawMidi[i] = rounded
+                    active = true
                 }
             }
         }
 
-        // 3-frame median smoothing to suppress single-frame pitch glitches
+        // 5-frame median smoothing to eliminate pitch wobbles & single-frame gaps
         var smoothed = rawMidi
-        if frameCount >= 3 {
-            for i in 1..<(frameCount - 1) {
-                let triple = [rawMidi[i - 1], rawMidi[i], rawMidi[i + 1]].compactMap { $0 }.sorted()
-                if triple.count == 3 {
-                    smoothed[i] = triple[1]
-                } else if triple.count == 2 && rawMidi[i] == nil {
-                    smoothed[i] = triple[0]
-                } else if triple.isEmpty {
+        if frameCount >= 5 {
+            for i in 2..<(frameCount - 2) {
+                let window = [rawMidi[i - 2], rawMidi[i - 1], rawMidi[i], rawMidi[i + 1], rawMidi[i + 2]].compactMap { $0 }.sorted()
+                if window.count >= 3 {
+                    smoothed[i] = window[window.count / 2]
+                } else if window.isEmpty {
                     smoothed[i] = nil
                 }
             }
@@ -386,13 +615,9 @@ public enum VoiceToStem {
         func flushNote(endFrame: Int) {
             guard let pitch = currentPitch else { return }
             let dur = Double(endFrame - startFrame) * frameSec
-            guard dur >= 0.070 else { return } // Ignore tiny <70ms blips
-            var finalPitch = pitch
-            if snapToKey {
-                finalPitch = snapNoteToKey(finalPitch, key: key)
-            }
-            finalPitch = min(max(finalPitch + octaveShift * 12, 28), 96)
-            let vel = UInt8(min(118, max(62, Int(58 + (maxAmp / peakRMS) * 58))))
+            guard dur >= 0.065 else { return }
+            let finalPitch = min(max(pitch + octaveShift * 12, 28), 96)
+            let vel = UInt8(min(118, max(68, Int(64 + min(1.0, maxAmp / max(peakRMS * 0.8, 0.01)) * 52))))
             notes.append(MelodyNote(
                 id: nextID,
                 start: Double(startFrame) * frameSec,
@@ -416,6 +641,22 @@ public enum VoiceToStem {
         }
         flushNote(endFrame: frameCount)
 
+        // Merge same-pitch notes separated by tiny < 85ms breath/vibrato dips so held notes aren't choppy
+        if notes.count > 1 {
+            var merged: [MelodyNote] = [notes[0]]
+            for n in notes.dropFirst() {
+                if let last = merged.last, last.midiNote == n.midiNote, (n.start - (last.start + last.duration)) < 0.085 {
+                    merged[merged.count - 1].duration = (n.start + n.duration) - last.start
+                    merged[merged.count - 1].velocity = max(last.velocity, n.velocity)
+                } else {
+                    merged.append(n)
+                }
+            }
+            notes = merged.enumerated().map { idx, n in
+                MelodyNote(id: idx, start: n.start, duration: n.duration, midiNote: n.midiNote, velocity: n.velocity)
+            }
+        }
+
         // Trim leading silence > 0.15s to nearest beat
         if let firstStart = notes.first?.start, firstStart > 0.15 {
             let beat = 60.0 / Double(max(bpm, 40))
@@ -435,11 +676,18 @@ public enum VoiceToStem {
                 let qDur = max(step, (n.duration / step).rounded() * step)
                 return MelodyNote(id: idx, start: qStart, duration: qDur, midiNote: n.midiNote, velocity: n.velocity)
             }
-            // Prevent same-pitch overlap caused by quantization
-            for i in 0..<(max(0, notes.count - 1)) {
+        }
+
+        // Gentle legato bridging: close tiny < 130ms gaps between consecutive notes so melodies flow smoothly
+        if notes.count > 1 {
+            for i in 0..<(notes.count - 1) {
+                let end = notes[i].start + notes[i].duration
                 let nextStart = notes[i + 1].start
-                if nextStart > notes[i].start && notes[i].start + notes[i].duration > nextStart {
-                    notes[i].duration = max(0.06, nextStart - notes[i].start)
+                let gap = nextStart - end
+                if gap > 0 && gap < 0.13 {
+                    notes[i].duration = max(0.06, nextStart - notes[i].start - 0.015)
+                } else if gap < 0 && nextStart > notes[i].start {
+                    notes[i].duration = max(0.06, nextStart - notes[i].start - 0.01)
                 }
             }
         }
@@ -483,8 +731,8 @@ public enum VoiceToStem {
             cmnd[tau] = runningSum > 0 ? diff[tau] * Float(tau) / runningSum : 1
         }
 
-        // Find first local minimum below threshold (0.18 is strict enough to reject unvoiced noise)
-        let threshold: Float = 0.18
+        // Slightly more forgiving threshold (0.22) so breathy humming tracks smoothly
+        let threshold: Float = 0.22
         var bestTau = -1
         for tau in minLag..<(maxLag - 1) {
             if cmnd[tau] < threshold && cmnd[tau] <= cmnd[tau - 1] && cmnd[tau] <= cmnd[tau + 1] {
@@ -492,9 +740,8 @@ public enum VoiceToStem {
                 break
             }
         }
-        // Fallback: global minimum if still fairly periodic (< 0.28)
         if bestTau < 0 {
-            var minVal: Float = 0.28
+            var minVal: Float = 0.32
             for tau in minLag..<(maxLag - 1) {
                 if cmnd[tau] < minVal {
                     minVal = cmnd[tau]
@@ -504,7 +751,6 @@ public enum VoiceToStem {
         }
         guard bestTau > minLag && bestTau < maxLag else { return nil }
 
-        // Parabolic interpolation around bestTau for sub-sample frequency precision
         let s0 = cmnd[bestTau - 1]
         let s1 = cmnd[bestTau]
         let s2 = cmnd[bestTau + 1]
@@ -537,7 +783,6 @@ public enum VoiceToStem {
         let intervals = key.scale.intervals
         guard intervals.count >= 5 else { return [] }
 
-        // Build candidate triads on scale degrees 0, 3, 4, 5 (I, IV, V, vi)
         let candidateDegrees = [0, 3, 4, 5].filter { $0 < intervals.count }
         var chords: [MelodyNote] = []
         var nextID = 10_000
@@ -548,7 +793,6 @@ public enum VoiceToStem {
             let barNotes = notes.filter { $0.start >= start - 0.05 && $0.start < end - 0.05 }
             guard !barNotes.isEmpty else { continue }
 
-            // Pick the diatonic triad with the most pitch-class overlap with the bar's melody
             var bestTriad = triadPitchClasses(degree: 0, key: key)
             var bestScore = -1.0
             for deg in candidateDegrees {
@@ -566,7 +810,6 @@ public enum VoiceToStem {
                 }
             }
 
-            // Voicing in warm middle-low register (C3–B3 = MIDI 48...59)
             for pc in bestTriad {
                 var midi = 48 + pc
                 if midi > 62 { midi -= 12 }
@@ -636,21 +879,22 @@ public enum VoiceToStem {
 
     /// Renders melodic notes (and optional accompaniment chords) into a 24-bit stereo WAV file
     /// using macOS's built-in General MIDI SoundBank (`gs_instruments.dls`), faster than real time.
+    /// When `exactDuration` is provided, the rendered file ends cleanly on the bar boundary for gapless looping.
     public static func renderMelody(
         notes: [MelodyNote],
         chords: [MelodyNote] = [],
         instrument: MelodicInstrument,
-        to url: URL
+        to url: URL,
+        exactDuration: Double? = nil
     ) throws {
         guard DrumKit.isAvailable else {
             throw ServiceError("This Mac's built-in instrument sounds could not be found.")
         }
         let allNotes = notes + chords
         guard !allNotes.isEmpty else {
-            throw ServiceError("No notes were detected. Try humming a little louder or closer to the mic.")
+            throw ServiceError("No notes were detected. Try humming a little louder or raising Mic Boost.")
         }
 
-        // Build sorted Note-On / Note-Off event schedule
         struct MidiEvent {
             let time: Double
             let isOn: Bool
@@ -664,10 +908,11 @@ public enum VoiceToStem {
             events.append(MidiEvent(time: n.start + n.duration, isOn: false, note: n.midiNote, velocity: 0))
         }
         events.sort { a, b in
-            if abs(a.time - b.time) < 1e-6 { return !a.isOn && b.isOn } // Note-off before Note-on at same instant
+            if abs(a.time - b.time) < 1e-6 { return !a.isOn && b.isOn }
             return a.time < b.time
         }
         let endTime = events.last?.time ?? 1.0
+        let durationSeconds = exactDuration.map { max($0, 0.25) } ?? (endTime + 1.2)
 
         let rate = Mixdown.sampleRate
         let engine = AVAudioEngine()
@@ -699,7 +944,7 @@ public enum VoiceToStem {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 256) else {
                 throw ServiceError("Could not allocate audio buffer for rendering.")
             }
-            let totalFrames = AVAudioFramePosition((endTime + 1.5) * rate)
+            let totalFrames = AVAudioFramePosition(durationSeconds * rate)
             var nextEvent = 0
             while engine.manualRenderingSampleTime < totalFrames {
                 let blockEnd = Double(engine.manualRenderingSampleTime + 256) / rate
@@ -749,7 +994,6 @@ public enum VoiceToStem {
         }
         var rawEvents: [RawEvent] = []
 
-        // Tempo meta event at tick 0
         rawEvents.append(RawEvent(tick: 0, bytes: [
             0xFF, 0x51, 0x03,
             UInt8((microsPerBeat >> 16) & 0xFF),
@@ -758,7 +1002,6 @@ public enum VoiceToStem {
         ]))
 
         if !melodyNotes.isEmpty {
-            // Program change on channel 0
             rawEvents.append(RawEvent(tick: 0, bytes: [0xC0, UInt8(instrument.rawValue)]))
             for n in melodyNotes {
                 let onTick = UInt32(max(0, (n.start * ticksPerSecond).rounded()))
@@ -769,7 +1012,6 @@ public enum VoiceToStem {
         }
 
         if !drumHits.isEmpty {
-            // General MIDI percussion uses channel 10 (0-based 9 -> 0x99 / 0x89)
             for h in drumHits where h.pad >= 0 && h.pad < DrumKit.pads.count {
                 let note = DrumKit.pads[h.pad].note
                 let onTick = UInt32(max(0, (h.time * ticksPerSecond).rounded()))
@@ -789,17 +1031,14 @@ public enum VoiceToStem {
             track.append(contentsOf: variableLengthQuantity(delta))
             track.append(contentsOf: ev.bytes)
         }
-        // End of track meta event
         track.append(contentsOf: [0x00, 0xFF, 0x2F, 0x00])
 
         var fileData = Data()
-        // Header chunk: "MThd", length 6, format 0, 1 track, ppq
         fileData.append(contentsOf: [0x4D, 0x54, 0x68, 0x64])
         fileData.append(contentsOf: bigEndian32(6))
         fileData.append(contentsOf: bigEndian16(0))
         fileData.append(contentsOf: bigEndian16(1))
         fileData.append(contentsOf: bigEndian16(ppq))
-        // Track chunk: "MTrk", length, track bytes
         fileData.append(contentsOf: [0x4D, 0x54, 0x72, 0x6B])
         fileData.append(contentsOf: bigEndian32(UInt32(track.count)))
         fileData.append(track)

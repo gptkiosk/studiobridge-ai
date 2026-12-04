@@ -46,7 +46,7 @@ struct VoiceToStemSheet: View {
             footer
         }
         .padding(18)
-        .frame(width: 680, height: 610)
+        .frame(width: 690, height: 660)
         .background(Theme.background.edgesIgnoringSafeArea(.all))
         .onAppear {
             self.targetSlot = self.voice.defaultMixSlot
@@ -192,6 +192,33 @@ struct VoiceToStemSheet: View {
                     }
                     .disabled(voice.isRecording || voice.isProcessing)
                     .help("Convert an existing WAV, M4A, or MP3 voice memo into a stem")
+                }
+
+                HStack(spacing: 10) {
+                    Text("Mic Boost").font(.system(size: 11.5, weight: .semibold)).foregroundColor(Theme.dim)
+                    StudioSlider(
+                        value: Binding(
+                            get: { Double(self.voice.micBoost) },
+                            set: { val in
+                                self.voice.micBoost = Float(val)
+                                if self.voice.hasTake && !self.voice.isRecording {
+                                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                                }
+                            }
+                        ),
+                        range: 1.0...4.0,
+                        trackHeight: 4,
+                        thumbSize: 12
+                    )
+                    .frame(width: 140)
+                    Text(String(format: "%.1f×", voice.micBoost))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundColor(Theme.ink)
+                        .frame(width: 34, alignment: .leading)
+                    Text("Raises quiet vocal hits & humming without clipping")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
+                    Spacer()
                 }
             }
         }
@@ -370,9 +397,17 @@ struct VoiceToStemSheet: View {
     private var patternPreviewCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text(voice.mode == .beatbox ? "Detected Drum Pattern" : "Detected Melody Notes")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(Theme.dim)
+                HStack {
+                    Text(voice.mode == .beatbox ? "Detected Drum Pattern" : "Detected Melody Notes")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Theme.dim)
+                    Spacer()
+                    if voice.mode == .beatbox {
+                        Text("Click any hit to change drum · Right-click to pick or remove")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(Theme.faint)
+                    }
+                }
 
                 if voice.mode == .beatbox {
                     drumLanePreview
@@ -387,10 +422,12 @@ struct VoiceToStemSheet: View {
         let dur = max(voice.analysis.duration, 0.5)
         let lanes: [(label: String, pads: [Int], color: Color)] = [
             ("Hat", [2, 3], Theme.accentGold),
-            ("Snare", [1, 8], Theme.accent),
+            ("Clap", [8], Theme.yamahaBlue),
+            ("Snare", [1], Theme.accent),
+            ("Tom", [5], Theme.accentWarm),
             ("Kick", [0], Theme.good),
         ]
-        return VStack(spacing: 6) {
+        return VStack(spacing: 5) {
             ForEach(lanes, id: \.label) { lane in
                 HStack(spacing: 8) {
                     Text(lane.label)
@@ -401,18 +438,39 @@ struct VoiceToStemSheet: View {
                         ZStack(alignment: .leading) {
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
                                 .fill(Theme.surfaceWell)
-                            ForEach(Array(voice.analysis.drumHits.enumerated()), id: \.offset) { _, hit in
+                            ForEach(Array(voice.analysis.drumHits.enumerated()), id: \.offset) { idx, hit in
                                 if lane.pads.contains(hit.pad) {
-                                    let x = CGFloat(min(max(hit.time / dur, 0), 0.98)) * (geo.size.width - 8)
-                                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        .fill(lane.color)
-                                        .frame(width: 8, height: 14)
-                                        .offset(x: x)
+                                    let x = CGFloat(min(max(hit.time / dur, 0), 0.98)) * max(1, geo.size.width - 11)
+                                    Button(action: {
+                                        self.voice.cycleDrumHit(at: idx, bpm: self.hub.bpm)
+                                    }) {
+                                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                            .fill(hit.pad == 3 ? lane.color.opacity(0.65) : lane.color)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                    .stroke(Color.white.opacity(0.25), lineWidth: 0.75)
+                                            )
+                                            .frame(width: 11, height: 14)
+                                    }
+                                    .buttonStyle(PlainButtonStyle())
+                                    .offset(x: x)
+                                    .help("Click to cycle drum sound, or right-click to choose / remove")
+                                    .contextMenu {
+                                        ForEach(VoiceToStem.beatboxPads, id: \.pad) { option in
+                                            Button(option.pad == hit.pad ? "✓ \(option.label)" : option.label) {
+                                                self.voice.setDrumHitPad(at: idx, pad: option.pad, bpm: self.hub.bpm)
+                                            }
+                                        }
+                                        Divider()
+                                        Button("Remove hit") {
+                                            self.voice.removeDrumHit(at: idx, bpm: self.hub.bpm)
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                    .frame(height: 18)
+                    .frame(height: 17)
                 }
             }
         }

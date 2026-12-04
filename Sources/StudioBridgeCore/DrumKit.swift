@@ -96,7 +96,8 @@ public enum DrumKit {
     }
 
     /// Plays the hits through the kit into a WAV file, faster than real time.
-    public static func render(_ hits: [DrumHit], to url: URL, kit: Int = 0) throws {
+    /// When `exactDuration` is provided, the file ends on that exact length for seamless bar-aligned looping.
+    public static func render(_ hits: [DrumHit], to url: URL, kit: Int = 0, exactDuration: Double? = nil) throws {
         guard isAvailable else { throw ServiceError("This Mac's built-in drum sounds could not be found.") }
         let ordered = hits.filter { $0.pad >= 0 && $0.pad < pads.count && $0.time >= 0 }.sorted { $0.time < $1.time }
         guard let last = ordered.last else { throw ServiceError("There are no drum hits to play.") }
@@ -120,7 +121,8 @@ public enum DrumKit {
             guard let buffer = AVAudioPCMBuffer(pcmFormat: engine.manualRenderingFormat, frameCapacity: 256) else {
                 throw ServiceError("The drums could not get memory to work in.")
             }
-            let total = AVAudioFramePosition((last.time + 3) * rate)
+            let durationSeconds = exactDuration.map { max($0, 0.25) } ?? (last.time + 3)
+            let total = AVAudioFramePosition(durationSeconds * rate)
             var next = 0
             while engine.manualRenderingSampleTime < total {
                 let blockEnd = Double(engine.manualRenderingSampleTime + 256) / rate

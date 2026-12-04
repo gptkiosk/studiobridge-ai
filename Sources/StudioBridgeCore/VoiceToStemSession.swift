@@ -13,7 +13,8 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
     @Published public var addChords: Bool = false
     @Published public var octaveShift: Int = 0
     @Published public var loopRepeat: Int = 2
-    @Published public var sensitivity: Float = 0.55
+    @Published public var sensitivity: Float = 0.68
+    @Published public var micBoost: Float = 1.5
 
     @Published public private(set) var isRecording: Bool = false
     @Published public private(set) var isProcessing: Bool = false
@@ -104,7 +105,7 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
             recordTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
                 guard let self = self else { return }
                 let peaks = self.meter.takePeaks()
-                self.inputLevel = min(1, max(peaks.left, peaks.right))
+                self.inputLevel = min(1, max(peaks.left, peaks.right) * self.micBoost)
                 if let start = self.recordStart {
                     self.recordingSeconds = Date().timeIntervalSince(start)
                 }
@@ -182,6 +183,7 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
         let currentOctave = octaveShift
         let currentLoop = max(1, loopRepeat)
         let currentSensitivity = sensitivity
+        let currentBoost = micBoost
         let outURL = tempDir.appendingPathComponent("preview-\(token).wav")
 
         isProcessing = true
@@ -191,19 +193,22 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
         workQueue.async { [weak self] in
             guard let self = self else { return }
             do {
+                let barLen = DeckMath.barDuration(bpm: max(bpm, 40))
                 if currentMode == .beatbox {
                     let result = VoiceToStem.analyzeBeatbox(
                         samples: samples,
                         sampleRate: sampleRate,
                         bpm: bpm,
                         quantize: currentQuantize,
-                        sensitivity: currentSensitivity
+                        sensitivity: currentSensitivity,
+                        micBoost: currentBoost
                     )
                     guard !result.drumHits.isEmpty else {
-                        throw ServiceError("No drum hits were detected. Try speaking closer to the mic or raising sensitivity.")
+                        throw ServiceError("No drum hits were detected. Try raising Mic Boost or Hit Sensitivity.")
                     }
                     let looped = VoiceToStem.loopDrums(result.drumHits, barCount: result.bars, bpm: bpm, times: currentLoop)
-                    try DrumKit.render(looped, to: outURL, kit: currentKit)
+                    let exactDur = Double(result.bars * currentLoop) * barLen
+                    try DrumKit.render(looped, to: outURL, kit: currentKit, exactDuration: exactDur)
                     let summary = Self.drumSummary(hits: result.drumHits, bars: result.bars, repeatCount: currentLoop)
                     DispatchQueue.main.async {
                         guard self.renderToken == token else { return }
@@ -221,14 +226,16 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
                         snapToKey: currentSnap,
                         quantize: currentQuantize,
                         octaveShift: currentOctave,
-                        addChords: currentChords
+                        addChords: currentChords,
+                        micBoost: currentBoost
                     )
                     guard !result.melodyNotes.isEmpty else {
-                        throw ServiceError("No clear melody notes were detected. Try humming steady notes closer to the mic.")
+                        throw ServiceError("No clear melody notes were detected. Try humming a little louder or raising Mic Boost.")
                     }
                     let loopedNotes = VoiceToStem.loopMelody(result.melodyNotes, barCount: result.bars, bpm: bpm, times: currentLoop)
                     let loopedChords = VoiceToStem.loopMelody(result.chordNotes, barCount: result.bars, bpm: bpm, times: currentLoop)
-                    try VoiceToStem.renderMelody(notes: loopedNotes, chords: loopedChords, instrument: currentInstrument, to: outURL)
+                    let exactDur = Double(result.bars * currentLoop) * barLen
+                    try VoiceToStem.renderMelody(notes: loopedNotes, chords: loopedChords, instrument: currentInstrument, to: outURL, exactDuration: exactDur)
                     let summary = Self.melodySummary(notes: result.melodyNotes, key: key, snap: currentSnap, chords: !result.chordNotes.isEmpty, bars: result.bars, repeatCount: currentLoop)
                     DispatchQueue.main.async {
                         guard self.renderToken == token else { return }
@@ -244,6 +251,74 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
                     self.isProcessing = false
                     self.renderedURL = nil
                     self.status = ""
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: - Interactive Drum Hit Editing
+
+    /// Cycles a detected drum hit to the next drum sound (Kick -> Snare -> Closed Hat -> Open Hat -> Clap -> Tom)
+    /// and re-renders the loop immediately without re-recording.
+    public func cycleDrumHit(at index: Int, bpm: Int) {
+        guard mode == .beatbox, index >= 0, index < analysis.drumHits.count else { return }
+        let nextPad = VoiceToStem.nextBeatboxPad(after: analysis.drumHits[index].pad)
+        setDrumHitPad(at: index, pad: nextPad, bpm: bpm)
+    }
+
+    /// Reassigns a detected drum hit to a specific drum pad and re-renders the loop.
+    public func setDrumHitPad(at index: Int, pad: Int, bpm: Int) {
+        guard mode == .beatbox, index >= 0, index < analysis.drumHits.count else { return }
+        var updated = analysis
+        updated.drumHits[index].pad = pad
+        analysis = updated
+        renderEditedDrums(bpm: bpm)
+    }
+
+    /// Removes an unwanted detected hit (e.g. an accidental breath or mic bump) and re-renders.
+    public func removeDrumHit(at index: Int, bpm: Int) {
+        guard mode == .beatbox, index >= 0, index < analysis.drumHits.count else { return }
+        var updated = analysis
+        updated.drumHits.remove(at: index)
+        analysis = updated
+        renderEditedDrums(bpm: bpm)
+    }
+
+    private func renderEditedDrums(bpm: Int) {
+        stopPreview()
+        guard !analysis.drumHits.isEmpty else {
+            renderedURL = nil
+            status = "No hits left — record a new take or raise sensitivity."
+            return
+        }
+        renderToken += 1
+        let token = renderToken
+        let hits = analysis.drumHits
+        let bars = analysis.bars
+        let currentLoop = max(1, loopRepeat)
+        let currentKit = drumKit
+        let outURL = tempDir.appendingPathComponent("preview-\(token).wav")
+        isProcessing = true
+
+        workQueue.async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let barLen = DeckMath.barDuration(bpm: max(bpm, 40))
+                let looped = VoiceToStem.loopDrums(hits, barCount: bars, bpm: bpm, times: currentLoop)
+                let exactDur = Double(bars * currentLoop) * barLen
+                try DrumKit.render(looped, to: outURL, kit: currentKit, exactDuration: exactDur)
+                let summary = Self.drumSummary(hits: hits, bars: bars, repeatCount: currentLoop)
+                DispatchQueue.main.async {
+                    guard self.renderToken == token else { return }
+                    self.renderedURL = outURL
+                    self.isProcessing = false
+                    self.status = summary
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    guard self.renderToken == token else { return }
+                    self.isProcessing = false
                     self.error = error.localizedDescription
                 }
             }
@@ -352,9 +427,18 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
         let kicks = hits.filter { $0.pad == 0 }.count
         let snares = hits.filter { $0.pad == 1 }.count
         let hats = hits.filter { $0.pad == 2 || $0.pad == 3 }.count
+        let claps = hits.filter { $0.pad == 8 }.count
+        let toms = hits.filter { $0.pad == 5 }.count
+        var parts: [String] = []
+        if kicks > 0 { parts.append("\(kicks) kick") }
+        if snares > 0 { parts.append("\(snares) snare") }
+        if hats > 0 { parts.append("\(hats) hat") }
+        if claps > 0 { parts.append("\(claps) clap") }
+        if toms > 0 { parts.append("\(toms) tom") }
+        let breakdown = parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))"
         let totalBars = bars * repeatCount
         let barLabel = totalBars == 1 ? "1 bar" : "\(totalBars) bars"
-        return "\(hits.count) hits (\(kicks) kick, \(snares) snare, \(hats) hat) · \(barLabel)"
+        return "\(hits.count) hits\(breakdown) · \(barLabel)"
     }
 
     private static func melodySummary(notes: [MelodyNote], key: MusicalKey, snap: Bool, chords: Bool, bars: Int, repeatCount: Int) -> String {
