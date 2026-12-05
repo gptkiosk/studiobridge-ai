@@ -576,6 +576,8 @@ public final class Teleprompter: ObservableObject {
     @Published public private(set) var sheet = LyricSheet(text: "")
     /// The id of the highlighted line; nil before the first line is due.
     @Published public private(set) var currentLine: Int?
+    /// Smooth 0...1 progress through the active line, for fluid karaoke-style tracking.
+    @Published public private(set) var lineProgress: Double = 0
     @Published public private(set) var isScrolling = false
     @Published public private(set) var beatsPerLine: Int
     /// The moment each line starts, in seconds of the song, when they have been tapped in.
@@ -625,19 +627,57 @@ public final class Teleprompter: ObservableObject {
 
     // MARK: Following the music
 
-    /// Called as playback moves. Picks the line that belongs at `position` seconds.
+    /// Called as playback moves. Picks the line that belongs at `position` seconds and updates
+    /// smooth progress through that line.
     public func follow(position: Double) {
         guard !isTapping, !sheet.lines.isEmpty else { return }
         let line: Int?
+        let progress: Double
         if hasTimings {
             // A slight lead, so the line is lit just before it is sung.
-            line = timings.lastIndex { $0 <= position + 0.2 }
+            let pos = position + 0.15
+            line = timings.lastIndex { $0 <= pos }
+            if let idx = line {
+                let start = timings[idx]
+                let end: Double
+                if idx + 1 < timings.count {
+                    end = max(start + 0.25, timings[idx + 1])
+                } else {
+                    let fallbackSpan = 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine)
+                    end = start + fallbackSpan
+                }
+                progress = min(max((pos - start) / (end - start), 0), 1)
+            } else {
+                progress = 0
+            }
         } else {
             let secondsPerLine = 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine)
             let elapsed = position - startOffset
-            line = elapsed < 0 ? nil : min(Int(elapsed / secondsPerLine), sheet.lines.count - 1)
+            if elapsed < 0 {
+                line = nil
+                progress = 0
+            } else {
+                let idx = min(Int(elapsed / secondsPerLine), sheet.lines.count - 1)
+                line = idx
+                let lineStart = Double(idx) * secondsPerLine
+                progress = min(max((elapsed - lineStart) / secondsPerLine, 0), 1)
+            }
         }
         if line != currentLine { currentLine = line }
+        if abs(progress - lineProgress) > 0.015 || (progress == 0 && lineProgress != 0) {
+            lineProgress = progress
+        }
+    }
+
+    /// Shifts all lyric timings (or the start offset) earlier (negative) or later (positive) by `delta` seconds.
+    public func nudgeTimings(by delta: Double) {
+        if hasTimings {
+            let shifted = timings.map { max(0, $0 + delta) }
+            timings = shifted
+            onTimingsChanged?(sheet.lines.map { $0.text }, shifted)
+        } else {
+            startOffset = max(0, startOffset + delta)
+        }
     }
 
     /// The song time at which a line starts, for jumping the music to it.

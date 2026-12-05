@@ -122,10 +122,18 @@ struct LyricsView: View {
                     .disabled(prompter.sheet.lines.isEmpty)
                     .help("Plays the song from the start while you tap once at the beginning of each line")
                     if prompter.hasTimings {
+                        Button("−0.5s") { self.prompter.nudgeTimings(by: -0.5) }
+                            .help("Shift all lyric timings 0.5 seconds earlier")
+                        Button("+0.5s") { self.prompter.nudgeTimings(by: 0.5) }
+                            .help("Shift all lyric timings 0.5 seconds later")
                         Button("Clear") { self.prompter.clearTimings() }
                     } else {
                         Button("Singing starts here") { self.prompter.setStartOffset(self.hub.clock.position) }
                             .help("Marks where the first line comes in")
+                        Button("−0.5s") { self.prompter.nudgeTimings(by: -0.5) }
+                            .help("Shift lyrics 0.5 seconds earlier")
+                        Button("+0.5s") { self.prompter.nudgeTimings(by: 0.5) }
+                            .help("Shift lyrics 0.5 seconds later")
                         StudioStepper(
                             value: Binding(get: { self.prompter.beatsPerLine }, set: { self.prompter.setBeatsPerLine($0) }),
                             range: 1...32,
@@ -250,8 +258,8 @@ struct LyricsView: View {
                     }
                     .onChange(of: prompter.currentLine) { line in
                         guard let line = line else { return }
-                        withAnimation(.easeInOut(duration: 0.55)) {
-                            proxy.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.38))
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(line, anchor: UnitPoint(x: 0.5, y: 0.35))
                         }
                     }
                 }
@@ -262,21 +270,50 @@ struct LyricsView: View {
     private func row(_ line: LyricSheet.Line) -> some View {
         let isCurrent = prompter.currentLine == line.id
         let isPast = (prompter.currentLine ?? -1) > line.id
-        return VStack(alignment: .leading, spacing: 5) {
+        return VStack(alignment: .leading, spacing: 6) {
             if prompter.sheet.sections[line.section].firstLine == line.id {
                 Text(prompter.sheet.sections[line.section].name.uppercased())
                     .font(.system(size: 10.5, weight: .heavy))
                     .tracking(1.6)
                     .foregroundColor(Theme.accentGold)
-                    .padding(.top, 12)
+                    .padding(.top, 10)
             }
-            Text(line.text)
-                .font(.system(size: isCurrent ? 36 : 24, weight: isCurrent ? .heavy : .semibold, design: .rounded))
-                .foregroundColor(isCurrent ? Theme.ink : (isPast ? Theme.faint : Theme.dim))
-                .shadow(color: isCurrent ? Theme.accent.opacity(0.45) : .clear, radius: 14)
-                .fixedSize(horizontal: false, vertical: true)
-                .animation(.easeInOut(duration: 0.3), value: isCurrent)
-            guidance(for: line, emphasised: isCurrent)
+            HStack(alignment: .center, spacing: 12) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(isCurrent ? Theme.accentGold : Color.clear)
+                    .frame(width: 4)
+                VStack(alignment: .leading, spacing: 5) {
+                    // Fixed font size avoids vertical reflow choppiness during ScrollViewReader scrolling.
+                    Text(line.text)
+                        .font(.system(size: 26, weight: isCurrent ? .heavy : .semibold, design: .rounded))
+                        .foregroundColor(isCurrent ? Theme.ink : (isPast ? Theme.faint : Theme.dim))
+                        .shadow(color: isCurrent ? Theme.accent.opacity(0.35) : .clear, radius: 10)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if isCurrent {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.surfaceWell)
+                                Capsule()
+                                    .fill(Theme.warmBarGradient)
+                                    .frame(width: max(6, geo.size.width * CGFloat(min(max(self.prompter.lineProgress, 0), 1))))
+                            }
+                        }
+                        .frame(height: 3.5)
+                        .padding(.top, 1)
+                    }
+                    guidance(for: line, emphasised: isCurrent)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(isCurrent ? Theme.accent.opacity(0.11) : Color.clear)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(isCurrent ? Theme.accent.opacity(0.32) : Color.clear, lineWidth: 1)
+            )
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

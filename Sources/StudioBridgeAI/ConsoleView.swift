@@ -20,6 +20,7 @@ struct ConsoleView: View {
     private let learnPiano: Bool
     @State private var tab: ConsoleTab
     @State private var showSettings = false
+    @AppStorage("console.showFlowGuide") private var showFlowGuide = true
 
     enum ConsoleTab: Hashable {
         case song, learn, lyrics, record, deck, hardware
@@ -65,6 +66,20 @@ struct ConsoleView: View {
                     StatusChip(label: "Pads", connected: midi.padsName != nil,
                                hint: "Maschine Mikro MK3: connect by USB, in MIDI mode.")
                         .fixedSize(horizontal: true, vertical: false)
+                    GuitarStatusChip(hub: hub)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if !showFlowGuide {
+                        Button(action: { self.showFlowGuide = true }) {
+                            Image(systemName: "signpost.right.fill")
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.accentGold)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(Theme.surfaceWell))
+                                .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .help("Show the optional step-by-step song guide")
+                    }
                     Button(action: { self.showSettings = true }) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "gearshape.fill")
@@ -84,6 +99,17 @@ struct ConsoleView: View {
                     .buttonStyle(PlainButtonStyle())
                     .help("Studio Settings: OpenRouter account, Yamaha mixer audio routing, splitter & Ableton ports")
                 }
+            }
+
+            if tab != .hardware && showFlowGuide {
+                SongFlowStrip(
+                    tab: $tab,
+                    session: session,
+                    hub: hub,
+                    prompter: prompter,
+                    recording: recording,
+                    onHide: { self.showFlowGuide = false }
+                )
             }
 
             if let error = midi.startupError {
@@ -187,35 +213,73 @@ struct ConsoleView: View {
                     KeyboardSettingsView(bridge: bridge)
                 }
                 Card {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("STUDIO RIG OVERVIEW")
-                                .font(.system(size: 10.5, weight: .bold))
-                                .tracking(1.1)
-                                .foregroundColor(Theme.accentGold)
-                            Spacer()
-                            Button(action: { self.showSettings = true }) {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "gearshape")
-                                    Text("Ports & MIDI monitor")
-                                }
-                            }
-                        }
-                        rigRow(icon: "pianokeys", title: "Yamaha P-125",
-                               detail: midi.pianoName ?? "Connect USB TO HOST to play & light keys",
-                               connected: midi.pianoName != nil)
-                        rigRow(icon: "square.grid.2x2.fill", title: "Maschine Mikro MK3",
-                               detail: midi.padsName ?? "Switch to MIDI mode (Shift + Project) to drive scenes & drums",
-                               connected: midi.padsName != nil)
-                        rigRow(icon: "slider.vertical.3", title: "Yamaha MG10XU Mixer",
-                               detail: "Vocals & acoustic guitar via mic · Output: \(hub.resolvedOutputName)",
-                               connected: true)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    RigOverviewCard(midi: midi, hub: hub, onOpenSettings: { self.showSettings = true })
                 }
             }
         }
+    }
+}
+
+private struct GuitarStatusChip: View {
+    @ObservedObject var hub: AudioHub
+
+    var body: some View {
+        StatusChip(label: "Guitar", connected: hub.mixerConnected,
+                   hint: "Acoustic Guitar (Transducer): Yamaha MG10XU Port 3.")
+    }
+}
+
+private struct RigOverviewCard: View {
+    @ObservedObject var midi: MIDIManager
+    @ObservedObject var hub: AudioHub
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("STUDIO RIG OVERVIEW")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.1)
+                    .foregroundColor(Theme.accentGold)
+                Spacer()
+                Button(action: onOpenSettings) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "gearshape")
+                        Text("Ports & MIDI monitor")
+                    }
+                }
+            }
+            rigRow(icon: "pianokeys", title: "Yamaha P-125",
+                   detail: midi.pianoName ?? "Connect USB TO HOST to play & light keys",
+                   connected: midi.pianoName != nil)
+            rigRow(icon: "square.grid.2x2.fill", title: "Maschine Mikro MK3",
+                   detail: midi.padsName ?? "Switch to MIDI mode (Shift + Project) to drive scenes & drums",
+                   connected: midi.padsName != nil)
+            rigRow(icon: "guitars.fill", title: "Acoustic Guitar (Transducer)",
+                   detail: hub.mixerConnected
+                       ? "Yamaha MG10XU Port 3 · Live pickup into mixer"
+                       : "Plug into Yamaha MG10XU Port 3 (center ¼\" jack)",
+                   connected: hub.mixerConnected)
+            rigRow(icon: "slider.vertical.3", title: "Yamaha MG10XU Mixer",
+                   detail: "Ch 1–2 Mics · Ch 3 Acoustic Guitar · Output: \(hub.resolvedOutputName)",
+                   connected: hub.mixerConnected)
+            StudioDivider()
+            HStack(spacing: 8) {
+                StudioCheckbox(
+                    title: "Live guitar tuner & monitor",
+                    isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) })
+                )
+                Spacer()
+            }
+            if hub.meterOn {
+                GuitarTunerStrip(levels: hub.levels, active: hub.meterOn)
+                    .padding(9)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.surfaceWell))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func rigRow(icon: String, title: String, detail: String, connected: Bool) -> some View {
@@ -273,53 +337,164 @@ struct Card<Content: View>: View {
     }
 }
 
-/// The six screens, as tactile pills in a recessed studio bar.
+/// Left-to-right song progression tabs (1 Create → 2 Stems → 3 Practice → 4 Sing → 5 Record) + Rig utility.
 private struct TabBar: View {
     @Binding var selection: ConsoleView.ConsoleTab
 
-    private static let tabs: [(ConsoleView.ConsoleTab, String, String)] = [
-        (.song, "Create", "sparkles"),
-        (.learn, "Learn", "graduationcap.fill"),
-        (.lyrics, "Sing", "music.mic"),
-        (.record, "Record", "record.circle"),
-        (.deck, "Mix", "slider.horizontal.3"),
-        (.hardware, "Hardware", "pianokeys"),
+    private static let workflowTabs: [(ConsoleView.ConsoleTab, String, String)] = [
+        (.song, "1 Create", "sparkles"),
+        (.deck, "2 Stems", "slider.horizontal.3"),
+        (.learn, "3 Practice", "graduationcap.fill"),
+        (.lyrics, "4 Sing", "music.mic"),
+        (.record, "5 Record", "record.circle"),
     ]
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(TabBar.tabs, id: \.0) { tab, title, symbol in
-                let active = (self.selection == tab)
-                Button(action: { self.selection = tab }) {
-                    HStack(spacing: 4) {
-                        Image(systemName: symbol)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(title)
-                            .font(.system(size: 12, weight: active ? .bold : .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
-                    .padding(.horizontal, 8.5)
-                    .padding(.vertical, 6)
-                    .background(
-                        Group {
-                            if active {
-                                Capsule()
-                                    .fill(Theme.accentGradient)
-                                    .shadow(color: Theme.accent.opacity(0.32), radius: 6, x: 0, y: 1)
-                            } else {
-                                Capsule().fill(Color.clear)
-                            }
-                        }
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(PlainButtonStyle())
+            ForEach(TabBar.workflowTabs, id: \.0) { tab, title, symbol in
+                self.tabButton(tab: tab, title: title, symbol: symbol)
             }
+            Rectangle()
+                .fill(Theme.strokeStrong)
+                .frame(width: 1, height: 16)
+                .padding(.horizontal, 3)
+            self.tabButton(tab: .hardware, title: "Rig", symbol: "pianokeys")
         }
         .padding(4)
         .background(Capsule().fill(Theme.surfaceWell))
         .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+    }
+
+    private func tabButton(tab: ConsoleView.ConsoleTab, title: String, symbol: String) -> some View {
+        let active = (self.selection == tab)
+        return Button(action: { self.selection = tab }) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: active ? .bold : .semibold))
+                    .lineLimit(1)
+            }
+            .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                Group {
+                    if active {
+                        Capsule()
+                            .fill(Theme.accentGradient)
+                            .shadow(color: Theme.accent.opacity(0.32), radius: 6, x: 0, y: 1)
+                    } else {
+                        Capsule().fill(Color.clear)
+                    }
+                }
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// Slim left-to-right progress bar & "Next step →" guide so the artist can move smoothly from
+/// raw idea to finished exported song.
+private struct SongFlowStrip: View {
+    @Binding var tab: ConsoleView.ConsoleTab
+    @ObservedObject var session: SongSession
+    @ObservedObject var hub: AudioHub
+    @ObservedObject var prompter: Teleprompter
+    @ObservedObject var recording: RecordingSession
+    let onHide: () -> Void
+
+    private var hasSong: Bool { session.projectFolder != nil }
+    private var hasStems: Bool { hub.duration > 0 || hub.files.contains(where: { $0 != nil }) }
+    private var hasLyricsSynced: Bool { prompter.hasTimings }
+    private var hasTakes: Bool { recording.recording.parts.contains(where: { $0.hasAudio }) }
+
+    private var hintText: String {
+        switch tab {
+        case .song:
+            return hasSong ? "Song idea ready — move right to build or split your stems." : "Start with a song idea, chords, and lyrics."
+        case .deck:
+            return hasStems ? "Stems loaded — swap tracks, beatbox/hum a stem, or move right to practice." : "Split your song, import/browse stems, or make one with Voice to Stem."
+        case .learn:
+            return "Practice the drum groove on pads and chords on your Yamaha P-125."
+        case .lyrics:
+            return hasLyricsSynced ? "Lyrics synced — rehearse your vocal delivery, then move right to record." : "Click Time automatically or Tap them in so lyrics glide smoothly with the music."
+        case .record:
+            return hasTakes ? "Takes captured — pick your best takes and export the finished song below." : "Arm Vocal or + Guitar (Port 3) and press Record to capture your performance."
+        case .hardware:
+            return ""
+        }
+    }
+
+    private var nextStep: (tab: ConsoleView.ConsoleTab, label: String)? {
+        switch tab {
+        case .song: return (.deck, "Next: 2 Stems")
+        case .deck: return (.learn, "Next: 3 Practice")
+        case .learn: return (.lyrics, "Next: 4 Sing")
+        case .lyrics: return (.record, "Next: 5 Record & Export")
+        case .record, .hardware: return nil
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                stepDot(label: "Idea", done: hasSong, target: .song)
+                stepDot(label: "Stems", done: hasStems, target: .deck)
+                stepDot(label: "Synced", done: hasLyricsSynced, target: .lyrics)
+                stepDot(label: "Recorded", done: hasTakes, target: .record)
+            }
+            Rectangle()
+                .fill(Theme.strokeStrong)
+                .frame(width: 1, height: 14)
+            Text(hintText)
+                .font(.system(size: 11.5))
+                .foregroundColor(Theme.dim)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if let next = nextStep {
+                Button(action: { self.tab = next.tab }) {
+                    HStack(spacing: 5) {
+                        Text(next.label)
+                            .font(.system(size: 11.5, weight: .bold))
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 10.5, weight: .bold))
+                    }
+                    .foregroundColor(Theme.inkOnAccent)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.accentGradient))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            Button(action: onHide) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(Theme.faint)
+                    .padding(4)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .help("Hide step guide (you can jump to any tab freely at any time)")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+    }
+
+    private func stepDot(label: String, done: Bool, target: ConsoleView.ConsoleTab) -> some View {
+        Button(action: { self.tab = target }) {
+            HStack(spacing: 4) {
+                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 10.5))
+                    .foregroundColor(done ? Theme.good : Theme.faint)
+                Text(label)
+                    .font(.system(size: 11, weight: done ? .semibold : .medium))
+                    .foregroundColor(done ? Theme.ink : Theme.faint)
+            }
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 

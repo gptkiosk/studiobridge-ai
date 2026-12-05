@@ -8,13 +8,47 @@ public final class PlaybackClock: ObservableObject {
     @Published public fileprivate(set) var countingIn = false
 }
 
-/// Mic levels, published on their own for the same reason.
+/// A live pitch reading for the guitar & vocal tuner.
+public struct TunerReading: Equatable {
+    public let noteName: String
+    public let pitchClass: String
+    public let midiNote: Int
+    public let frequency: Double
+    /// Deviation from exact pitch in cents (-50...+50).
+    public let cents: Int
+    public var inTune: Bool { abs(cents) <= 8 }
+
+    /// Standard 6-string guitar tuning MIDI notes: E2 (40), A2 (45), D3 (50), G3 (55), B3 (59), E4 (64).
+    public static let guitarStrings: [(label: String, midi: Int)] = [
+        ("E", 40), ("A", 45), ("D", 50), ("G", 55), ("B", 59), ("e", 64),
+    ]
+
+    public static func from(frequency: Double) -> TunerReading? {
+        guard frequency >= 68, frequency <= 1100 else { return nil }
+        let exact = 69.0 + 12.0 * log2(frequency / 440.0)
+        let rounded = Int(exact.rounded())
+        guard rounded >= 32 && rounded <= 88 else { return nil }
+        let cents = Int(((exact - Double(rounded)) * 100.0).rounded())
+        let pc = MusicalKey.rootNames[((rounded % 12) + 12) % 12]
+        let octave = rounded / 12 - 1
+        return TunerReading(
+            noteName: "\(pc)\(octave)",
+            pitchClass: pc,
+            midiNote: rounded,
+            frequency: frequency,
+            cents: min(max(cents, -50), 50)
+        )
+    }
+}
+
+/// Mic levels and live guitar/vocal tuner, published on their own so only meters redraw.
 public final class MicLevels: ObservableObject {
     /// Linear peaks, 1.0 is full scale.
     @Published public fileprivate(set) var left: Float = 0
     @Published public fileprivate(set) var right: Float = 0
     @Published public fileprivate(set) var clipLeft = false
     @Published public fileprivate(set) var clipRight = false
+    @Published public fileprivate(set) var tuner: TunerReading?
 }
 
 /// One instrument inside a deck row, playable and mutable on its own.
@@ -143,6 +177,8 @@ public final class AudioHub: ObservableObject {
     private var meterTimer: Timer?
     private var clipLeftUntil = Date.distantPast
     private var clipRightUntil = Date.distantPast
+    private var tunerHoldUntil = Date.distantPast
+    private var meterTickCount = 0
     private var lastAudibleMode: KaraokeMode = .full
     private var pendingSave: DispatchWorkItem?
 
@@ -194,6 +230,11 @@ public final class AudioHub: ObservableObject {
     public var resolvedInputDeviceID: AudioDeviceID? {
         return AudioDevices.resolve(chosen: inputChoice, mixerMatches: mixerMatches, input: true, in: devices)?.id
             ?? AudioDevices.defaultID(input: true)
+    }
+
+    /// True when the user's USB mixer (e.g. Yamaha MG10XU) is connected as an audio input.
+    public var mixerConnected: Bool {
+        return AudioDevices.resolve(chosen: inputChoice, mixerMatches: mixerMatches, input: true, in: devices) != nil
     }
 
     private func settingsChanged() {
@@ -669,7 +710,7 @@ public final class AudioHub: ObservableObject {
 
     private func startClock() {
         clockTimer?.invalidate()
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             self?.tick()
         }
         RunLoop.main.add(timer, forMode: .common)
@@ -951,6 +992,7 @@ public final class AudioHub: ObservableObject {
             levels.right = 0
             levels.clipLeft = false
             levels.clipRight = false
+            levels.tuner = nil
             settingsChanged()
             return
         }
@@ -1007,6 +1049,19 @@ public final class AudioHub: ObservableObject {
         let clipRight = now < clipRightUntil
         if clipLeft != levels.clipLeft { levels.clipLeft = clipLeft }
         if clipRight != levels.clipRight { levels.clipRight = clipRight }
+
+        // Live guitar & vocal pitch tracking (~12.5 Hz)
+        meterTickCount += 1
+        if meterTickCount % 2 == 0 {
+            if max(left, right) > 0.015, let window = meter.latestWindow(),
+               let freq = VoiceToStem.detectPitchYIN(samples: window.samples, start: 0, length: window.samples.count, sampleRate: window.sampleRate),
+               let reading = TunerReading.from(frequency: freq) {
+                levels.tuner = reading
+                tunerHoldUntil = now.addingTimeInterval(1.2)
+            } else if now > tunerHoldUntil && levels.tuner != nil {
+                levels.tuner = nil
+            }
+        }
     }
 
     public func shutDown() {

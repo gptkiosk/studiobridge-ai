@@ -55,9 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 self.prompter.setTimings(saved)
             }
         }
-        // With audio in the deck, the words follow the music: rewind the song and they rewind too.
+        // With audio in the deck (or recorded parts), the words follow the music smoothly.
         clockLink = hub.clock.$position.sink { [weak self] position in
-            guard let self = self, self.hub.duration > 0 else { return }
+            guard let self = self, self.hub.duration > 0 || self.hub.isPlaying else { return }
             self.prompter.follow(position: position)
         }
         // One-way: recordings belong to whichever song is open.

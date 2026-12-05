@@ -177,8 +177,10 @@ struct RecordView: View {
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
             } else {
                 VStack(alignment: .leading, spacing: 9) {
-                    MeterBar(label: "L  Mic 1", level: hub.levels.left, clipping: hub.levels.clipLeft, active: hub.meterOn)
-                    MeterBar(label: "R  Mic 2", level: hub.levels.right, clipping: hub.levels.clipRight, active: hub.meterOn)
+                    MeterBar(label: "L  Mixer", level: hub.levels.left, clipping: hub.levels.clipLeft, active: hub.meterOn)
+                    MeterBar(label: "R  Mixer", level: hub.levels.right, clipping: hub.levels.clipRight, active: hub.meterOn)
+                    StudioDivider()
+                    GuitarTunerStrip(levels: hub.levels, active: hub.meterOn)
                     StudioDivider()
                     HStack(spacing: 8) {
                         StudioCheckbox(
@@ -198,7 +200,7 @@ struct RecordView: View {
                         .font(.system(size: 12))
                         .foregroundColor(Theme.accentGold)
                         .padding(.top, 1)
-                    Text("Records whatever reaches your Yamaha mixer — vocals, acoustic guitar via mic, or piano. Wear headphones so the backing track stays out of the mic.")
+                    Text("Records whatever reaches your Yamaha MG10XU — vocals (Ch 1–2) and acoustic guitar transducer (Ch 3). Wear headphones so the backing track stays out of the mix.")
                         .font(.system(size: 12))
                         .foregroundColor(Theme.dim)
                         .fixedSize(horizontal: false, vertical: true)
@@ -253,6 +255,17 @@ struct RecordView: View {
                         .foregroundColor(Theme.faint)
                 }
                 Spacer(minLength: 4)
+                if !recording.recording.parts.contains(where: { $0.name.lowercased().contains("guitar") }) {
+                    Button(action: { self.recording.addPart(named: "Acoustic Guitar") }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "guitars.fill").foregroundColor(Theme.accentGold)
+                            Text("+ Guitar")
+                        }
+                        .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .disabled(hub.isRecording)
+                    .help("Add and arm an Acoustic Guitar track (Yamaha MG10XU Port 3)")
+                }
                 Menu {
                     ForEach(["Acoustic Guitar", "Piano", "Bass", "Strings", "Other instrument"], id: \.self) { name in
                         Button(name) { self.recording.addPart(named: name) }

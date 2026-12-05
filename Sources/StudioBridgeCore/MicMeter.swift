@@ -9,6 +9,9 @@ final class MicMeter {
     private let lock = NSLock()
     private var peakLeft: Float = 0
     private var peakRight: Float = 0
+    private var recentMono: [Float] = []
+    private var recentSampleRate: Double = 44_100
+    private let windowCapacity = 2048
     private(set) var isRunning = false
     /// The format the input delivers while running.
     private(set) var format: AVAudioFormat?
@@ -52,6 +55,7 @@ final class MicMeter {
         file = nil
         peakLeft = 0
         peakRight = 0
+        recentMono = []
         lock.unlock()
     }
 
@@ -76,7 +80,38 @@ final class MicMeter {
         lock.lock()
         peakLeft = max(peakLeft, left)
         peakRight = max(peakRight, right)
+        let n = Int(buffer.frameLength)
+        let sampleRate = buffer.format.sampleRate
+        if n > 0 {
+            let take = min(n, windowCapacity)
+            let startIdx = n - take
+            var chunk = [Float](repeating: 0, count: take)
+            if buffer.format.channelCount > 1 {
+                let c0 = channels[0]
+                let c1 = channels[1]
+                for i in 0..<take {
+                    chunk[i] = 0.5 * (c0[startIdx + i] + c1[startIdx + i])
+                }
+            } else {
+                let c0 = channels[0]
+                for i in 0..<take {
+                    chunk[i] = c0[startIdx + i]
+                }
+            }
+            recentMono.append(contentsOf: chunk)
+            if recentMono.count > windowCapacity {
+                recentMono.removeFirst(recentMono.count - windowCapacity)
+            }
+            recentSampleRate = sampleRate
+        }
         lock.unlock()
+    }
+
+    /// Returns the most recent ~46 ms mono sample window for live guitar/vocal tuning.
+    func latestWindow() -> (samples: [Float], sampleRate: Double)? {
+        lock.lock(); defer { lock.unlock() }
+        guard recentMono.count >= 1024, recentSampleRate > 0 else { return nil }
+        return (recentMono, recentSampleRate)
     }
 
     // MARK: Recording

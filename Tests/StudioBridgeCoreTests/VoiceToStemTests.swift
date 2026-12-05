@@ -167,4 +167,40 @@ final class VoiceToStemTests: XCTestCase {
         let melodySec = Double(melodyFile.length) / melodyFile.processingFormat.sampleRate
         XCTAssertEqual(melodySec, 2.0, accuracy: 0.02, "Melody loop should end cleanly on exact bar boundary")
     }
+
+    func testGuitarTunerIdentifiesStandardStringsAndCents() {
+        let standard: [(freq: Double, name: String, midi: Int)] = [
+            (82.41, "E2", 40),
+            (110.00, "A2", 45),
+            (146.83, "D3", 50),
+            (196.00, "G3", 55),
+            (246.94, "B3", 59),
+            (329.63, "E4", 64),
+        ]
+        for s in standard {
+            let reading = TunerReading.from(frequency: s.freq)
+            XCTAssertNotNil(reading)
+            XCTAssertEqual(reading?.noteName, s.name)
+            XCTAssertEqual(reading?.midiNote, s.midi)
+            XCTAssertTrue(reading?.inTune == true)
+        }
+        // Slightly flat A2 (~108.5 Hz -> around -24 cents)
+        let flatA = TunerReading.from(frequency: 108.5)
+        XCTAssertEqual(flatA?.noteName, "A2")
+        XCTAssertTrue((flatA?.cents ?? 0) < -10)
+        XCTAssertFalse(flatA?.inTune ?? true)
+    }
+
+    func testTeleprompterSmoothLineProgressAndTimingNudge() {
+        let prompter = Teleprompter(beatsPerLine: 4)
+        prompter.setText("[Verse 1]\nLine one\nLine two")
+        prompter.applyTimings([2.0, 6.0])
+
+        prompter.follow(position: 3.85) // 3.85 + 0.15 lead = 4.0 -> halfway between 2.0 and 6.0
+        XCTAssertEqual(prompter.currentLine, 0)
+        XCTAssertEqual(prompter.lineProgress, 0.5, accuracy: 0.05)
+
+        prompter.nudgeTimings(by: -0.5)
+        XCTAssertEqual(prompter.timings, [1.5, 5.5])
+    }
 }
