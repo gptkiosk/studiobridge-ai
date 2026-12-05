@@ -19,7 +19,11 @@ struct ConsoleView: View {
     let voiceToStem: VoiceToStemSession
     private let learnPiano: Bool
     @State private var tab: ConsoleTab
-    @State private var showSettings = false
+    private enum ConsoleSheet: Identifiable {
+        case settings, songManager
+        var id: Int { self == .settings ? 0 : 1 }
+    }
+    @State private var activeSheet: ConsoleSheet?
     @AppStorage("console.showFlowGuide") private var showFlowGuide = true
 
     enum ConsoleTab: Hashable {
@@ -59,7 +63,11 @@ struct ConsoleView: View {
                     .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
                 HStack(spacing: 5) {
-                    SongSwitcher(session: session, onNewSong: { self.tab = .song })
+                    SongSwitcher(
+                        session: session,
+                        onNewSong: { self.tab = .song },
+                        onManageSongs: { self.activeSheet = .songManager }
+                    )
                     StatusChip(label: "Piano", connected: midi.pianoName != nil,
                                hint: "Yamaha P-125: connect USB TO HOST and switch it on.")
                         .fixedSize(horizontal: true, vertical: false)
@@ -80,7 +88,7 @@ struct ConsoleView: View {
                         .buttonStyle(PlainButtonStyle())
                         .help("Show the optional step-by-step song guide")
                     }
-                    Button(action: { self.showSettings = true }) {
+                    Button(action: { self.activeSheet = .settings }) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "gearshape.fill")
                                 .font(.system(size: 13))
@@ -160,23 +168,32 @@ struct ConsoleView: View {
         .buttonStyle(SoftButtonStyle())
         .accentColor(Theme.accent)
         .foregroundColor(Theme.ink)
-        .sheet(isPresented: $showSettings) {
-            StudioSettingsSheet(
-                bridge: self.bridge,
-                midi: self.midi,
-                hub: self.hub,
-                session: self.session,
-                splitter: self.splitter,
-                stemLibrary: self.stemLibrary,
-                isPresented: self.$showSettings
-            )
+        .sheet(item: $activeSheet) { sheet in
+            if sheet == .settings {
+                StudioSettingsSheet(
+                    bridge: self.bridge,
+                    midi: self.midi,
+                    hub: self.hub,
+                    session: self.session,
+                    splitter: self.splitter,
+                    stemLibrary: self.stemLibrary,
+                    isPresented: Binding(get: { self.activeSheet == .settings }, set: { if !$0 { self.activeSheet = nil } })
+                )
+            } else {
+                SongManagerSheet(
+                    session: self.session,
+                    hub: self.hub,
+                    stemLibrary: self.stemLibrary,
+                    isPresented: Binding(get: { self.activeSheet == .songManager }, set: { if !$0 { self.activeSheet = nil } })
+                )
+            }
         }
     }
 
     private var content: some View {
         Group {
             if tab == .song {
-                SongView(session: session, chords: chords, splitter: splitter, onOpenSettings: { self.showSettings = true })
+                SongView(session: session, chords: chords, splitter: splitter, onOpenSettings: { self.activeSheet = .settings })
             } else if tab == .lyrics {
                 LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter)
             } else if tab == .learn {
@@ -193,7 +210,7 @@ struct ConsoleView: View {
                     projectFolder: session.projectFolder,
                     songName: session.blueprint?.title ?? session.projectFolder?.lastPathComponent ?? "",
                     songKey: bridge.config.key,
-                    onOpenSettings: { self.showSettings = true }
+                    onOpenSettings: { self.activeSheet = .settings }
                 )
             } else {
                 hardware
@@ -213,7 +230,7 @@ struct ConsoleView: View {
                     KeyboardSettingsView(bridge: bridge)
                 }
                 Card {
-                    RigOverviewCard(midi: midi, hub: hub, onOpenSettings: { self.showSettings = true })
+                    RigOverviewCard(midi: midi, hub: hub, onOpenSettings: { self.activeSheet = .settings })
                 }
             }
         }
@@ -554,6 +571,7 @@ private struct AppFooter: View {
 private struct SongSwitcher: View {
     @ObservedObject var session: SongSession
     let onNewSong: () -> Void
+    let onManageSongs: () -> Void
 
     private var currentTitle: String {
         if let title = session.blueprint?.title, !title.isEmpty { return title }
@@ -576,6 +594,7 @@ private struct SongSwitcher: View {
             }
             Divider()
             Button("Start a new song…") { self.onNewSong() }
+            Button("Backup & Clean Up Songs…") { self.onManageSongs() }
             Button("Show Songs folder in Finder") {
                 NSWorkspace.shared.open(self.session.projectsRoot)
             }

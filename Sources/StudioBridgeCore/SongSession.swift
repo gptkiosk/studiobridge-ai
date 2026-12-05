@@ -135,6 +135,18 @@ public final class SongSession: ObservableObject {
         return true
     }
 
+    /// Closes the currently open song (e.g., right after cleaning it up to Trash).
+    public func closeProject() {
+        flush()
+        projectFolder = nil
+        blueprint = nil
+        lyrics = ""
+        guide = nil
+        theme = ""
+        settings.lastProject = ""
+        onSettingsChanged?(settings)
+    }
+
     public var isWorking: Bool {
         if case .working = status { return true }
         return false
