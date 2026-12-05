@@ -41,6 +41,8 @@ public struct VibeBlueprint: Codable, Equatable {
     public var reference: String?
     /// What the user said the song should be about.
     public var theme: String?
+    /// Exact musical description of a musician-recorded instrument hook (piano, drums, or guitar), if provided.
+    public var hookDescription: String?
 
     public init(title: String, bpm: Int, key: MusicalKey, groove: String, chords: [Chord], sections: [Section], musicPrompt: String) {
         self.title = title

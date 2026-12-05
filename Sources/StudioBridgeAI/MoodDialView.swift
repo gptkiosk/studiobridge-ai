@@ -138,6 +138,36 @@ struct MoodColorDialPopover: View {
                         .buttonStyle(PlainButtonStyle())
                     }
                 }
+
+                // Mutable rain ambience audio (muted by default for music production)
+                HStack(spacing: 8) {
+                    Button(action: { self.mood.rainAudioMuted.toggle() }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: mood.rainAudioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 10.5))
+                            Text(mood.rainAudioMuted ? "Rain Sound Muted" : "Rain Sound On")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(mood.rainAudioMuted ? Theme.dim : Theme.inkOnAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(
+                            Capsule().fill(mood.rainAudioMuted ? mood.surfaceWell : mood.neonAccent)
+                        )
+                        .overlay(
+                            Capsule().stroke(mood.rainAudioMuted ? mood.strokeStrong : Color.white.opacity(0.25), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .disabled(mood.rainIntensity == .off)
+                    .opacity(mood.rainIntensity == .off ? 0.45 : 1)
+
+                    if !mood.rainAudioMuted && mood.rainIntensity != .off {
+                        StudioSlider(value: $mood.rainVolume, range: 0.05...1.0)
+                    } else {
+                        Spacer()
+                    }
+                }
             }
         }
         .padding(16)

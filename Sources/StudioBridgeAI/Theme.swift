@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import SwiftUI
 
@@ -104,6 +105,8 @@ final class ThemeMoodStore: ObservableObject {
     private static let hueKey = "theme.mood.hueDegrees"
     private static let rainKey = "theme.mood.rainIntensity"
     private static let motionKey = "theme.mood.motionEnabled"
+    private static let rainMutedKey = "theme.mood.rainAudioMuted"
+    private static let rainVolumeKey = "theme.mood.rainVolume"
 
     @Published var hueDegrees: Double {
         didSet {
@@ -120,12 +123,33 @@ final class ThemeMoodStore: ObservableObject {
     @Published var rainIntensity: RainIntensity {
         didSet {
             UserDefaults.standard.set(rainIntensity.rawValue, forKey: ThemeMoodStore.rainKey)
+            syncRainAudio()
         }
     }
 
     @Published var motionEnabled: Bool {
         didSet {
             UserDefaults.standard.set(motionEnabled, forKey: ThemeMoodStore.motionKey)
+        }
+    }
+
+    /// Rain ambience starts muted by default so it never distracts while making music.
+    @Published var rainAudioMuted: Bool {
+        didSet {
+            UserDefaults.standard.set(rainAudioMuted, forKey: ThemeMoodStore.rainMutedKey)
+            syncRainAudio()
+        }
+    }
+
+    @Published var rainVolume: Double {
+        didSet {
+            let clamped = min(max(rainVolume, 0.0), 1.0)
+            if abs(clamped - rainVolume) > 0.001 {
+                rainVolume = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: ThemeMoodStore.rainVolumeKey)
+            syncRainAudio()
         }
     }
 
@@ -147,6 +171,25 @@ final class ThemeMoodStore: ObservableObject {
         } else {
             self.motionEnabled = true
         }
+        if defaults.object(forKey: ThemeMoodStore.rainMutedKey) != nil {
+            self.rainAudioMuted = defaults.bool(forKey: ThemeMoodStore.rainMutedKey)
+        } else {
+            self.rainAudioMuted = true
+        }
+        if defaults.object(forKey: ThemeMoodStore.rainVolumeKey) != nil {
+            self.rainVolume = min(max(defaults.double(forKey: ThemeMoodStore.rainVolumeKey), 0.0), 1.0)
+        } else {
+            self.rainVolume = 0.28
+        }
+        syncRainAudio()
+    }
+
+    private func syncRainAudio() {
+        AmbientRainAudio.shared.update(
+            intensity: rainIntensity,
+            muted: rainAudioMuted,
+            volume: Float(rainVolume)
+        )
     }
 
     func applyPreset(_ preset: ThemeMoodPreset) {
@@ -657,5 +700,155 @@ struct StatusText: View {
         case .failed: return Theme.recordRed
         case .done: return Theme.good
         }
+    }
+}
+
+// MARK: - Mutable Ambient Rain Sound Engine
+
+/// Synthesizes gentle lofi rainfall ambience (soft pink-filtered rain wash + subtle window droplets)
+/// using AVAudioEngine. Completely stopped when muted or when rainfall is Off so it uses 0% CPU
+/// and never distracts or interferes during recording or mixing.
+final class AmbientRainAudio {
+    static let shared = AmbientRainAudio()
+
+    private var engine: AVAudioEngine?
+    private var sourceNode: AVAudioSourceNode?
+    private let stateLock = NSLock()
+
+    private var targetGain: Float = 0
+    private var dropRate: Float = 0.0005
+    private var isRunning = false
+
+    private init() {}
+
+    func update(intensity: RainIntensity, muted: Bool, volume: Float) {
+        let shouldPlay = !muted && intensity != .off && volume > 0.001
+        let intensityScale: Float
+        let rate: Float
+        switch intensity {
+        case .off:
+            intensityScale = 0
+            rate = 0
+        case .drizzle:
+            intensityScale = 0.45
+            rate = 0.00018
+        case .rain:
+            intensityScale = 0.78
+            rate = 0.00042
+        case .storm:
+            intensityScale = 1.15
+            rate = 0.00085
+        }
+
+        stateLock.lock()
+        targetGain = shouldPlay ? (volume * 0.22 * intensityScale) : 0
+        dropRate = rate
+        stateLock.unlock()
+
+        if shouldPlay {
+            startIfNeeded()
+        } else {
+            stop()
+        }
+    }
+
+    private func startIfNeeded() {
+        guard !isRunning else { return }
+        let engine = AVAudioEngine()
+        let format = engine.outputNode.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+
+        // Self-contained render state (accessed solely on CoreAudio's real-time render thread)
+        var rng: UInt64 = 0x517C_C1B7_2722_0A95
+        var b0: Float = 0
+        var b1: Float = 0
+        var b2: Float = 0
+        var lpL: Float = 0
+        var lpR: Float = 0
+        var dropEnvL: Float = 0
+        var dropEnvR: Float = 0
+        var smoothGain: Float = 0
+
+        let lock = stateLock
+        let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
+            guard let self = self else { return noErr }
+            lock.lock()
+            let goalGain = self.targetGain
+            let rate = self.dropRate
+            lock.unlock()
+
+            let abl = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            let channelCount = abl.count
+            guard channelCount > 0 else { return noErr }
+
+            for frame in 0..<Int(frameCount) {
+                smoothGain += (goalGain - smoothGain) * 0.0015
+
+                // Fast xorshift64 white noise in [-1, 1]
+                rng ^= rng << 13
+                rng ^= rng >> 7
+                rng ^= rng << 17
+                let white = Float(Int64(bitPattern: rng) >> 40) / Float(1 << 23)
+
+                // Soft 3-pole pink noise approximation for warm rainfall wash
+                b0 = 0.9970 * b0 + white * 0.0299
+                b1 = 0.9850 * b1 + white * 0.0325
+                b2 = 0.9500 * b2 + white * 0.0482
+                let pink = (b0 + b1 + b2 + white * 0.018) * 0.55
+
+                // Subtle stereo decorrelation + gentle low-pass warmth
+                rng ^= rng << 13
+                rng ^= rng >> 7
+                rng ^= rng << 17
+                let whiteR = Float(Int64(bitPattern: rng) >> 40) / Float(1 << 23)
+                lpL += (pink - lpL) * 0.18
+                lpR += ((pink * 0.72 + whiteR * 0.06) - lpR) * 0.16
+
+                // Occasional crisp raindrop patter on glass
+                let chance = Float(rng & 0xFFFF) / 65535.0
+                if chance < rate {
+                    if (rng & 0x10000) == 0 {
+                        dropEnvL = min(1.0, dropEnvL + 0.45)
+                    } else {
+                        dropEnvR = min(1.0, dropEnvR + 0.45)
+                    }
+                }
+                dropEnvL *= 0.992
+                dropEnvR *= 0.992
+
+                let outL = (lpL + white * dropEnvL * 0.18) * smoothGain
+                let outR = (lpR + whiteR * dropEnvR * 0.18) * smoothGain
+
+                if let ptr0 = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+                    ptr0[frame] = outL
+                }
+                if channelCount > 1, let ptr1 = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+                    ptr1[frame] = outR
+                }
+            }
+            return noErr
+        }
+
+        engine.attach(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+            self.engine = engine
+            self.sourceNode = node
+            self.isRunning = true
+        } catch {
+            engine.stop()
+        }
+    }
+
+    func stop() {
+        guard isRunning else { return }
+        engine?.stop()
+        if let node = sourceNode {
+            engine?.detach(node)
+        }
+        engine = nil
+        sourceNode = nil
+        isRunning = false
     }
 }

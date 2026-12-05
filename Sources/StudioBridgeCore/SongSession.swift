@@ -38,6 +38,8 @@ public final class SongSession: ObservableObject {
     @Published public var query = ""
     /// What the user wants the song to be about (optional).
     @Published public var theme = ""
+    /// Optional musician-recorded piano, drum, or guitar hook to seed the new song.
+    @Published public var recordedHook: RecordedHook?
     @Published public private(set) var matches: [SongMatch] = []
     @Published public private(set) var selected: SongMatch?
     @Published public private(set) var status = Status.idle
@@ -289,9 +291,16 @@ public final class SongSession: ObservableObject {
         return term.isEmpty ? nil : SongMatch(id: 0, title: term, artist: "")
     }
 
+    /// True when the user has either a typed/selected style reference, a recorded instrument hook, or both.
+    public var canCreateBlueprint: Bool {
+        return reference != nil || recordedHook != nil
+    }
+
     public func createBlueprint() {
-        guard let song = reference else {
-            status = .failed("Type a song title and artist first.")
+        let song = reference
+        let hook = recordedHook
+        guard song != nil || hook != nil else {
+            status = .failed("Type a style reference song or record a Piano, Drum, or Guitar hook first.")
             return
         }
         guard let key = secrets.read(KeychainStore.openRouterAccount), !key.isEmpty else {
@@ -301,17 +310,24 @@ public final class SongSession: ObservableObject {
         }
         request += 1
         let current = request
-        status = .working("Writing an original song idea… this can take up to a minute.")
+        status = .working(hook != nil
+            ? "Writing an original song built around your \(hook!.instrument.title.lowercased()) hook… this can take up to a minute."
+            : "Writing an original song idea… this can take up to a minute.")
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
-        Songwriter.blueprint(for: song, theme: subject, model: model, apiKey: key, using: client) { [weak self] result in
+        Songwriter.blueprint(for: song, theme: subject, hook: hook, model: model, apiKey: key, using: client) { [weak self] result in
             guard let self = self, current == self.request else { return }
             switch result {
             case let .failure(error):
                 self.status = .failed(error.localizedDescription)
             case var .success(blueprint):
-                let details = [song.genre, song.year].filter { !$0.isEmpty }.joined(separator: ", ")
-                blueprint.reference = "\"\(song.title)\"" + (song.artist.isEmpty ? "" : " by \(song.artist)") + (details.isEmpty ? "" : " (\(details))")
+                if let song = song {
+                    let details = [song.genre, song.year].filter { !$0.isEmpty }.joined(separator: ", ")
+                    blueprint.reference = "\"\(song.title)\"" + (song.artist.isEmpty ? "" : " by \(song.artist)") + (details.isEmpty ? "" : " (\(details))")
+                } else if let hook = hook {
+                    blueprint.reference = hook.summary
+                }
                 blueprint.theme = subject.isEmpty ? nil : subject
+                blueprint.hookDescription = hook?.promptDescription
                 self.adopt(blueprint)
             }
         }

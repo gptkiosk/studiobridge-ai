@@ -89,6 +89,18 @@ struct ConsoleView: View {
                         .buttonStyle(PlainButtonStyle())
                         .help("Show the optional step-by-step song guide")
                     }
+                    if !themeMood.rainAudioMuted && themeMood.rainIntensity != .off {
+                        Button(action: { self.themeMood.rainAudioMuted = true }) {
+                            Image(systemName: "speaker.wave.2.fill")
+                                .font(.system(size: 11))
+                                .foregroundColor(themeMood.neonAccent)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(themeMood.surfaceWell))
+                                .overlay(Circle().stroke(themeMood.neonAccent.opacity(0.55), lineWidth: 1))
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .help("Mute ambient rain sound")
+                    }
                     MoodDialButton()
                         .fixedSize(horizontal: true, vertical: false)
                     Button(action: { self.activeSheet = .settings }) {
@@ -196,7 +208,14 @@ struct ConsoleView: View {
     private var content: some View {
         Group {
             if tab == .song {
-                SongView(session: session, chords: chords, splitter: splitter, onOpenSettings: { self.activeSheet = .settings })
+                SongView(
+                    session: session,
+                    chords: chords,
+                    splitter: splitter,
+                    bridge: bridge,
+                    hub: hub,
+                    onOpenSettings: { self.activeSheet = .settings }
+                )
             } else if tab == .lyrics {
                 LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter, songKey: bridge.config.key)
             } else if tab == .learn {

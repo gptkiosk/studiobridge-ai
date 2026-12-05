@@ -8,8 +8,11 @@ struct SongView: View {
     @ObservedObject var session: SongSession
     @ObservedObject var chords: ChordPlayer
     @ObservedObject var splitter: SplitterSession
+    let bridge: BridgeController
+    let hub: AudioHub
     var onOpenSettings: () -> Void = {}
 
+    @StateObject private var hookRecorder = HookRecorder()
     @State private var showMore = false
     @State private var playNote: String?
 
@@ -62,14 +65,14 @@ struct SongView: View {
                         .font(.system(size: 14.5, weight: .bold))
                         .foregroundColor(Theme.ink)
                     Spacer()
-                    Text("Style reference only — your chords, words & title are original")
+                    Text("Style reference & instrument hook — your song is 100% original")
                         .font(.system(size: 11.5))
                         .foregroundColor(Theme.faint)
                 }
 
                 HStack(spacing: 8) {
                     StudioTextField(
-                        placeholder: "Pick a song you like the feel of (e.g. Dreams Fleetwood Mac)",
+                        placeholder: "Optional style reference (e.g. Dreams Fleetwood Mac) — or record a hook below",
                         text: $session.query,
                         icon: "magnifyingglass",
                         onCommit: { self.session.search() }
@@ -77,6 +80,9 @@ struct SongView: View {
                     Button("Find") { self.session.search() }
                         .disabled(session.isWorking)
                 }
+
+                // Instrument Hook Hint (Piano, Drums, or Guitar) — solo or combined with style reference
+                instrumentHookBar
 
                 ForEach(session.matches) { match in
                     HStack(spacing: 8) {
@@ -125,7 +131,7 @@ struct SongView: View {
                         }
                     }
                     .buttonStyle(PrimaryButtonStyle())
-                    .disabled(session.isWorking || session.reference == nil || !session.hasKey)
+                    .disabled(session.isWorking || !session.canCreateBlueprint || !session.hasKey)
                 }
 
                 if session.isWorking || hasVisibleStatus {
@@ -140,6 +146,153 @@ struct SongView: View {
                 }
             }
         }
+    }
+
+    // MARK: Instrument Hook Hint (Piano / Drums / Guitar)
+
+    private var instrumentHookBar: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    Image(systemName: "waveform.path.ecg")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Theme.accentGold)
+                    Text("Hook Hint")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                }
+                .frame(width: 82, alignment: .leading)
+
+                StudioSegmented(
+                    selection: $hookRecorder.selectedInstrument,
+                    items: HookInstrument.allCases.map {
+                        StudioSegmented.Item($0, $0.title, icon: $0.icon)
+                    }
+                )
+                .frame(width: 246)
+                .disabled(hookRecorder.isRecording)
+
+                if hookRecorder.isRecording {
+                    Button(action: { self.hookRecorder.stopRecording() }) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(Color.white)
+                                .frame(width: 7, height: 7)
+                            Text(String(format: "Stop Hook · %.1fs", hookRecorder.elapsedSeconds))
+                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                        }
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Theme.recordRed))
+                        .shadow(color: Theme.recordRed.opacity(0.45), radius: 6, x: 0, y: 1)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                } else {
+                    Button(action: {
+                        let bpm = self.session.blueprint?.bpm ?? 100
+                        self.hookRecorder.startRecording(bridge: self.bridge, hub: self.hub, fallbackBPM: bpm) { hook in
+                            self.session.recordedHook = hook
+                        }
+                    }) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "record.circle")
+                                .foregroundColor(Theme.recordRed)
+                            Text(session.recordedHook == nil ? "Record \(hookRecorder.selectedInstrument.title) Hook" : "Re-record Hook")
+                        }
+                    }
+                    .disabled(session.isWorking)
+                }
+
+                Spacer()
+
+                if hookRecorder.isRecording {
+                    if hookRecorder.selectedInstrument == .guitar {
+                        // Compact live guitar input meter
+                        HStack(spacing: 5) {
+                            Text("In")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(Theme.dim)
+                            GeometryReader { g in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Theme.surfaceWell)
+                                    Capsule()
+                                        .fill(Theme.warmBarGradient)
+                                        .frame(width: max(4, g.size.width * CGFloat(hookRecorder.inputLevel)))
+                                }
+                            }
+                            .frame(width: 64, height: 6)
+                        }
+                    } else {
+                        Text("\(hookRecorder.capturedCount) \(hookRecorder.selectedInstrument == .drums ? "hits" : "notes") captured")
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Theme.accentGold)
+                    }
+                } else if session.recordedHook == nil {
+                    Text("Optional — play a riff or beat solo or with a reference above")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
+                        .lineLimit(1)
+                }
+            }
+
+            if hookRecorder.isRecording {
+                Text(hookRecorder.selectedInstrument.promptHint)
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.dim)
+            } else if let hook = session.recordedHook {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.good)
+                    Text(hook.summary)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer()
+                    Button(action: { self.session.recordedHook = nil }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9.5, weight: .bold))
+                            Text("Clear")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundColor(Theme.dim)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.surfaceWell))
+                        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Theme.accent.opacity(0.14))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(Theme.accentGold.opacity(0.45), lineWidth: 1)
+                )
+            }
+
+            if let err = hookRecorder.error {
+                Text(err)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(Theme.recordRed)
+            }
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Theme.surfaceWell.opacity(0.68))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(hookRecorder.isRecording ? Theme.recordRed.opacity(0.65) : Theme.stroke, lineWidth: 1)
+        )
     }
 
     private var hasVisibleStatus: Bool {

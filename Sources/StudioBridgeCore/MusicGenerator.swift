@@ -54,6 +54,9 @@ public enum MusicGenerator {
         var parts: [String] = []
         let description = blueprint.musicPrompt.isEmpty ? blueprint.groove : blueprint.musicPrompt
         if !description.isEmpty { parts.append(description) }
+        if let hook = blueprint.hookDescription, !hook.isEmpty {
+            parts.append("Anchor the arrangement around this exact hook: \(hook)")
+        }
         parts.append("Tempo: \(blueprint.bpm) BPM. Key: \(blueprint.key.title).")
         if !blueprint.chords.isEmpty {
             parts.append("Chord progression, repeating: " + blueprint.chords.map { $0.symbol }.joined(separator: " - ") + ".")

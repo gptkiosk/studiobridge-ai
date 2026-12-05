@@ -167,10 +167,21 @@ public enum Songwriter {
     {"sections": [{"name": "Verse 1", "lines": ["first line", "second line"]}]}
     """
 
-    public static func userPrompt(title: String, artist: String, genre: String, year: String, theme: String = "") -> String {
-        var lines = ["Reference song: \"\(title)\" by \(artist.isEmpty ? "unknown artist" : artist)."]
-        if !genre.isEmpty { lines.append("Genre: \(genre).") }
-        if !year.isEmpty { lines.append("Released: \(year).") }
+    public static func userPrompt(title: String, artist: String, genre: String, year: String, theme: String = "",
+                                  hook: RecordedHook? = nil) -> String {
+        var lines: [String] = []
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty {
+            lines.append("Reference song: \"\(cleanTitle)\" by \(artist.isEmpty ? "unknown artist" : artist).")
+            if !genre.isEmpty { lines.append("Genre: \(genre).") }
+            if !year.isEmpty { lines.append("Released: \(year).") }
+        } else {
+            lines.append("No reference song was given — write an original song shaped directly by the musician's recorded hook below.")
+        }
+        if let hook = hook {
+            lines.append("Musician's recorded instrument hook (MUST be the core hook of the song): \(hook.promptDescription)")
+            lines.append("Keep the song's bpm near \(hook.bpm) BPM" + (hook.key.map { " and in the key of \($0.title)" } ?? "") + ", and feature this exact hook prominently in the chords, groove, and musicPrompt.")
+        }
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         if !subject.isEmpty { lines.append("What the new song should be about: \(subject)") }
         lines.append("Write the original song as JSON.")
@@ -189,9 +200,17 @@ public enum Songwriter {
         return lines.joined(separator: "\n")
     }
 
-    public static func blueprint(for song: SongMatch, theme: String = "", model: String, apiKey: String, using client: HTTPClient,
+    public static func blueprint(for song: SongMatch?, theme: String = "", hook: RecordedHook? = nil,
+                                 model: String, apiKey: String, using client: HTTPClient,
                                  completion: @escaping (Result<VibeBlueprint, Error>) -> Void) {
-        let prompt = userPrompt(title: song.title, artist: song.artist, genre: song.genre, year: song.year, theme: theme)
+        let prompt = userPrompt(
+            title: song?.title ?? "",
+            artist: song?.artist ?? "",
+            genre: song?.genre ?? "",
+            year: song?.year ?? "",
+            theme: theme,
+            hook: hook
+        )
         OpenRouter.ask(model: model, system: system, user: prompt, apiKey: apiKey, using: client,
                        read: { try VibeBlueprint.parse(reply: $0) }, completion: completion)
     }

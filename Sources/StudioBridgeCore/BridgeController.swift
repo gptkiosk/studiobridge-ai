@@ -27,6 +27,12 @@ public final class BridgeController: ObservableObject {
     /// Called with a 0-based pad index and velocity for every hit while `drumMode` is on.
     public var onDrumHit: ((Int, UInt8) -> Void)?
 
+    /// Optional observer for piano note-on events (used by the Create screen's Hook Recorder).
+    public var onPianoNoteOn: ((UInt8, UInt8) -> Void)?
+
+    /// Optional observer for drum pad hits (used by the Create screen's Hook Recorder).
+    public var onHookPadHit: ((Int, UInt8) -> Void)?
+
     /// Called when a freshly generated song should go straight to the stem splitter.
     public var onSplitRequested: ((URL) -> Void)?
 
@@ -277,8 +283,9 @@ public final class BridgeController: ObservableObject {
 
     public func handle(_ message: MIDIMessage, from role: DeviceRole) {
         switch (role, message) {
-        case let (.piano, .noteOn(_, note, _)):
+        case let (.piano, .noteOn(_, note, velocity)):
             heldKeys.insert(note)
+            onPianoNoteOn?(note, velocity)
         case let (.piano, .noteOff(_, note, _)):
             heldKeys.remove(note)
         case let (.pads, .noteOn(_, note, velocity)):
@@ -288,6 +295,7 @@ public final class BridgeController: ObservableObject {
                 if let index = mapper.padIndex(forNote: note) {
                     pressedPads.insert(index)
                     onDrumHit?(index, velocity)
+                    onHookPadHit?(index, velocity)
                 }
             } else if let index = mapper.padIndex(forNote: note) {
                 pressedPads.insert(index)
@@ -318,6 +326,7 @@ public final class BridgeController: ObservableObject {
         guard learningPad == nil, config.padActions.indices.contains(index) else { return }
         if drumMode {
             onDrumHit?(index, 100)
+            onHookPadHit?(index, 100)
             return
         }
         let action = config.padActions[index]
