@@ -118,7 +118,7 @@ struct RecordView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 112, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 82, alignment: .topLeading)
     }
 
     private func nextLine(after current: Int?, in lines: [LyricSheet.Line]) -> String {

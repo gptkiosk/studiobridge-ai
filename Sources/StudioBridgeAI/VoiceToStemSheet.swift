@@ -46,7 +46,7 @@ struct VoiceToStemSheet: View {
             footer
         }
         .padding(18)
-        .frame(width: 690, height: 660)
+        .frame(width: 720, height: 640)
         .background(Theme.background.edgesIgnoringSafeArea(.all))
         .onAppear {
             self.targetSlot = self.voice.defaultMixSlot
@@ -534,7 +534,7 @@ struct VoiceToStemSheet: View {
             Spacer()
 
             HStack(spacing: 6) {
-                Text("Add to").font(.system(size: 12)).foregroundColor(Theme.dim)
+                Text("Add to").font(.system(size: 12)).foregroundColor(Theme.dim).fixedSize(horizontal: true, vertical: false)
                 Picker("", selection: $targetSlot) {
                     Text("Backing track").tag(0)
                     Text("Rhythm / drums").tag(1)

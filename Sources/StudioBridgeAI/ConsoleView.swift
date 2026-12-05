@@ -376,8 +376,8 @@ private struct TabBar: View {
                     .lineLimit(1)
             }
             .foregroundColor(active ? Theme.inkOnAccent : Theme.dim)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 5.5)
             .background(
                 Group {
                     if active {

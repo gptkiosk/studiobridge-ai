@@ -421,6 +421,14 @@ public final class VoiceToStemSession: NSObject, ObservableObject, AVAudioPlayer
         recordingSeconds = 0
     }
 
+    /// Populates a sample detected groove for headless documentation screenshots without touching the microphone.
+    public func loadDemoState(mode: VoiceStemMode, analysis: VoiceAnalysisResult, status: String) {
+        self.mode = mode
+        self.analysis = analysis
+        self.hasTake = true
+        self.status = status
+    }
+
     // MARK: - Human-Readable Summaries
 
     private static func drumSummary(hits: [DrumHit], bars: Int, repeatCount: Int) -> String {

@@ -47,11 +47,61 @@ enum ScreenshotMode {
                 try png.write(to: folder.appendingPathComponent(name + ".png"))
                 print("wrote \(name).png (\(bitmap.pixelsWide) x \(bitmap.pixelsHigh))")
             }
+
+            // Also render the Voice-to-Stem and Stem Browser modal sheets so docs showcase them directly.
+            try renderSheet(
+                VoiceToStemSheet(
+                    voice: scene.voiceToStem,
+                    hub: scene.hub,
+                    songName: "Paper Lanterns",
+                    songKey: MusicalKey(root: 9, scale: .minor),
+                    isPresented: .constant(true)
+                ),
+                size: NSSize(width: 720, height: 640),
+                name: "voice-to-stem",
+                into: folder
+            )
+            try renderSheet(
+                StemBrowserSheet(
+                    library: scene.stemLibrary,
+                    hub: scene.hub,
+                    projectFolder: scene.session.projectFolder,
+                    onOpenSettings: {},
+                    isPresented: .constant(true)
+                ),
+                size: NSSize(width: 720, height: 560),
+                name: "stem-browser",
+                into: folder
+            )
         } catch {
             FileHandle.standardError.write(Data("Screenshots failed: \(error.localizedDescription)\n".utf8))
             exit(1)
         }
         exit(0)
+    }
+
+    private static func renderSheet<V: View>(_ content: V, size: NSSize, name: String, into folder: URL) throws {
+        let view = content
+            .frame(width: size.width, height: size.height)
+            .buttonStyle(SoftButtonStyle())
+            .accentColor(Theme.accent)
+            .foregroundColor(Theme.ink)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        host.layoutSubtreeIfNeeded()
+        guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+            throw ServiceError("The \(name) sheet could not be rendered.")
+        }
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        guard let png = bitmap.representation(using: .png, properties: [:]), png.count > 10_000 else {
+            throw ServiceError("The \(name) sheet rendered empty.")
+        }
+        try png.write(to: folder.appendingPathComponent(name + ".png"))
+        print("wrote \(name).png (\(bitmap.pixelsWide) x \(bitmap.pixelsHigh))")
     }
 
     private struct Scene {
@@ -64,6 +114,7 @@ enum ScreenshotMode {
         let recording: RecordingSession
         let coach: CoachSession
         let stemLibrary: StemLibrarySession
+        let voiceToStem: VoiceToStemSession
         let keep: Any
     }
 
@@ -191,7 +242,27 @@ enum ScreenshotMode {
         coach.toggle(.drums(0))
         let stemLibrary = StemLibrarySession(secrets: secrets, root: projects)
         bridge.link(stemLibrary: stemLibrary, hub: hub)
+        let voiceToStem = VoiceToStemSession()
+        let bar = DeckMath.barDuration(bpm: 94)
+        let step = bar / 16.0
+        let demoHits: [DrumHit] = [
+            DrumHit(time: 0 * step, pad: 0, velocity: 118),
+            DrumHit(time: 2 * step, pad: 2, velocity: 82),
+            DrumHit(time: 4 * step, pad: 1, velocity: 108),
+            DrumHit(time: 6 * step, pad: 2, velocity: 84),
+            DrumHit(time: 7 * step, pad: 0, velocity: 96),
+            DrumHit(time: 8 * step, pad: 0, velocity: 114),
+            DrumHit(time: 10 * step, pad: 2, velocity: 85),
+            DrumHit(time: 12 * step, pad: 8, velocity: 104),
+            DrumHit(time: 14 * step, pad: 5, velocity: 98),
+            DrumHit(time: 15 * step, pad: 3, velocity: 92),
+        ]
+        voiceToStem.loadDemoState(
+            mode: .beatbox,
+            analysis: VoiceAnalysisResult(drumHits: demoHits, duration: bar, bars: 1),
+            status: "10 hits (3 kick, 1 snare, 4 hat, 1 clap, 1 tom) · 2 bars"
+        )
         return Scene(bridge: bridge, hub: hub, session: session, prompter: prompter, chords: chords, splitter: splitter,
-                     recording: recording, coach: coach, stemLibrary: stemLibrary, keep: lyricsLink)
+                     recording: recording, coach: coach, stemLibrary: stemLibrary, voiceToStem: voiceToStem, keep: lyricsLink)
     }
 }
