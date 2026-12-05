@@ -10,6 +10,7 @@ struct ConsoleView: View {
     @ObservedObject var midi: MIDIManager
     @ObservedObject var session: SongSession
     @ObservedObject var splitter: SplitterSession
+    @ObservedObject private var themeMood = ThemeMoodStore.shared
     let hub: AudioHub
     let prompter: Teleprompter
     let chords: ChordPlayer
@@ -88,6 +89,8 @@ struct ConsoleView: View {
                         .buttonStyle(PlainButtonStyle())
                         .help("Show the optional step-by-step song guide")
                     }
+                    MoodDialButton()
+                        .fixedSize(horizontal: true, vertical: false)
                     Button(action: { self.activeSheet = .settings }) {
                         ZStack(alignment: .topTrailing) {
                             Image(systemName: "gearshape.fill")
@@ -333,6 +336,7 @@ private struct RigOverviewCard: View {
 
 struct Card<Content: View>: View {
     let content: Content
+    @ObservedObject private var mood = ThemeMoodStore.shared
 
     init(@ViewBuilder content: () -> Content) {
         self.content = content()
@@ -367,6 +371,7 @@ struct Card<Content: View>: View {
 /// Left-to-right song progression tabs (1 Create → 2 Stems → 3 Practice → 4 Sing → 5 Record) + Rig utility.
 private struct TabBar: View {
     @Binding var selection: ConsoleView.ConsoleTab
+    @ObservedObject private var mood = ThemeMoodStore.shared
 
     private static let workflowTabs: [(ConsoleView.ConsoleTab, String, String)] = [
         (.song, "1 Create", "sparkles"),

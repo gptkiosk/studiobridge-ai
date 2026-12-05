@@ -8,6 +8,7 @@ import SwiftUI
 /// The StudioBridge emblem: a luminous golden bridge arch over copper soundwave pillars.
 struct StudioBridgeMark: View {
     var size: CGFloat = 30
+    @ObservedObject private var mood = ThemeMoodStore.shared
 
     private static let heights: [CGFloat] = [0.24, 0.50, 0.72, 0.84, 0.72, 0.50, 0.24]
 
@@ -92,6 +93,7 @@ private struct BridgeArchShape: Shape {
 
 /// Full header lockup: emblem + typographic wordmark.
 struct BrandLockup: View {
+    @ObservedObject private var mood = ThemeMoodStore.shared
     var body: some View {
         HStack(spacing: 9) {
             StudioBridgeMark(size: 30)
@@ -186,6 +188,7 @@ struct StudioDropdown<Selection: Hashable>: View {
     @Binding var selection: Selection
     let options: [Option]
     var monospaced: Bool = false
+    @ObservedObject private var mood = ThemeMoodStore.shared
 
     private var currentLabel: String {
         for option in options {
@@ -255,6 +258,7 @@ struct StudioSegmented<Selection: Hashable>: View {
 
     @Binding var selection: Selection
     let items: [Item]
+    @ObservedObject private var mood = ThemeMoodStore.shared
 
     var body: some View {
         HStack(spacing: 3) {
