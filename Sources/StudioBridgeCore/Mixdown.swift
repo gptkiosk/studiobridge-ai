@@ -79,17 +79,131 @@ final class VocalChain {
     }
 }
 
+/// Real-time & offline electric guitar amp/FX chain designed to transform a bright acoustic piezo
+/// transducer into Clean Electric, Blues Crunch, Rock Drive, or Dreamy Ambient tones.
+final class GuitarAmpChain {
+    let input = AVAudioMixerNode()
+    let preEQ = AVAudioUnitEQ(numberOfBands: 4)
+    let distortion = AVAudioUnitDistortion()
+    let delay = AVAudioUnitDelay()
+    let reverb = AVAudioUnitReverb()
+
+    init() {
+        reverb.loadFactoryPreset(.mediumRoom)
+        reverb.wetDryMix = 0
+        delay.wetDryMix = 0
+        distortion.wetDryMix = 0
+    }
+
+    func attach(to engine: AVAudioEngine) {
+        [input, preEQ, distortion, delay, reverb].forEach { engine.attach($0) }
+    }
+
+    func detach(from engine: AVAudioEngine) {
+        [input, preEQ, distortion, delay, reverb].forEach { engine.detach($0) }
+    }
+
+    func connect(_ source: AVAudioNode, to destination: AVAudioNode, format: AVAudioFormat, in engine: AVAudioEngine) {
+        let stereo = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 2) ?? format
+        engine.connect(source, to: input, format: format)
+        engine.connect(input, to: preEQ, format: stereo)
+        engine.connect(preEQ, to: distortion, format: stereo)
+        engine.connect(distortion, to: delay, format: stereo)
+        engine.connect(delay, to: reverb, format: stereo)
+        engine.connect(reverb, to: destination, format: stereo)
+    }
+
+    func apply(_ preset: GuitarTonePreset) {
+        let active = preset != .acoustic
+        preEQ.bypass = !active
+        switch preset {
+        case .acoustic:
+            distortion.bypass = true
+            delay.bypass = true
+            reverb.bypass = true
+        case .cleanElectric:
+            // Fender-style warm cabinet curve: tame piezo highs, warm low-mids, sparkling presence
+            set(preEQ.bands[0], .highPass, frequency: 85, gain: 0)
+            set(preEQ.bands[1], .parametric, frequency: 320, gain: 3.5)
+            set(preEQ.bands[2], .parametric, frequency: 2200, gain: 2.0)
+            set(preEQ.bands[3], .lowPass, frequency: 4800, gain: 0)
+            distortion.bypass = true
+            delay.bypass = true
+            reverb.loadFactoryPreset(.mediumRoom)
+            reverb.wetDryMix = 18
+            reverb.bypass = false
+        case .bluesCrunch:
+            // Warm tube crunch + speaker-cabinet low-pass so distortion stays smooth, not harsh
+            set(preEQ.bands[0], .highPass, frequency: 95, gain: 0)
+            set(preEQ.bands[1], .parametric, frequency: 750, gain: 4.5)
+            set(preEQ.bands[2], .parametric, frequency: 2400, gain: 1.5)
+            set(preEQ.bands[3], .lowPass, frequency: 3800, gain: 0)
+            distortion.loadFactoryPreset(.multiBrokenSpeaker)
+            distortion.preGain = 4.0
+            distortion.wetDryMix = 24
+            distortion.bypass = false
+            delay.bypass = true
+            reverb.loadFactoryPreset(.smallRoom)
+            reverb.wetDryMix = 16
+            reverb.bypass = false
+        case .rockDrive:
+            // Punchy lead overdrive + tight slapback delay
+            set(preEQ.bands[0], .highPass, frequency: 100, gain: 0)
+            set(preEQ.bands[1], .parametric, frequency: 1100, gain: 5.5)
+            set(preEQ.bands[2], .parametric, frequency: 2800, gain: 2.0)
+            set(preEQ.bands[3], .lowPass, frequency: 3600, gain: 0)
+            distortion.loadFactoryPreset(.multiDistortedSquared)
+            distortion.preGain = 8.0
+            distortion.wetDryMix = 38
+            distortion.bypass = false
+            delay.delayTime = 0.115
+            delay.feedback = 18
+            delay.lowPassCutoff = 3200
+            delay.wetDryMix = 16
+            delay.bypass = false
+            reverb.loadFactoryPreset(.mediumRoom)
+            reverb.wetDryMix = 14
+            reverb.bypass = false
+        case .ambient:
+            // Lush clean electric + wide delay & hall reverb
+            set(preEQ.bands[0], .highPass, frequency: 90, gain: 0)
+            set(preEQ.bands[1], .parametric, frequency: 380, gain: 2.5)
+            set(preEQ.bands[2], .parametric, frequency: 2600, gain: 2.5)
+            set(preEQ.bands[3], .lowPass, frequency: 5200, gain: 0)
+            distortion.bypass = true
+            delay.delayTime = 0.32
+            delay.feedback = 34
+            delay.lowPassCutoff = 3800
+            delay.wetDryMix = 28
+            delay.bypass = false
+            reverb.loadFactoryPreset(.mediumHall)
+            reverb.wetDryMix = 36
+            reverb.bypass = false
+        }
+    }
+
+    private func set(_ band: AVAudioUnitEQFilterParameters, _ type: AVAudioUnitEQFilterType, frequency: Float, gain: Float) {
+        band.filterType = type
+        band.frequency = frequency
+        band.gain = gain
+        band.bandwidth = 1.0
+        band.bypass = false
+    }
+}
+
 /// What goes into a finished song file.
 public struct MixPlan: Equatable {
     public struct Source: Equatable {
         public var url: URL
         public var gain: Float
         public var polished: Bool
+        public var isGuitar: Bool
 
-        public init(url: URL, gain: Float, polished: Bool = false) {
+        public init(url: URL, gain: Float, polished: Bool = false, isGuitar: Bool = false) {
             self.url = url
             self.gain = gain
             self.polished = polished
+            self.isGuitar = isGuitar
         }
     }
 
@@ -100,6 +214,7 @@ public struct MixPlan: Equatable {
     /// Key shift in semitones.
     public var pitch = 0
     public var polish = VocalPolish()
+    public var guitarTone = GuitarTonePreset.acoustic
 
     public init() {}
 
@@ -136,6 +251,7 @@ public enum Mixdown {
 
         var players: [AVAudioPlayerNode] = []
         var chains: [VocalChain] = []
+        var guitarChains: [GuitarAmpChain] = []
         var seconds = 0.0
         var tail = 0.0
 
@@ -154,7 +270,14 @@ public enum Mixdown {
                 chain.connect(player, to: master, format: format, in: engine)
                 chain.apply(plan.polish)
                 chains.append(chain)
-                if plan.polish.reverb > 0.01 { tail = 2.5 }
+                if plan.polish.reverb > 0.01 { tail = max(tail, 2.5) }
+            } else if source.isGuitar && plan.guitarTone != .acoustic {
+                let gChain = GuitarAmpChain()
+                gChain.attach(to: engine)
+                gChain.connect(player, to: master, format: format, in: engine)
+                gChain.apply(plan.guitarTone)
+                guitarChains.append(gChain)
+                tail = max(tail, 2.5)
             } else {
                 engine.connect(player, to: master, format: format)
             }

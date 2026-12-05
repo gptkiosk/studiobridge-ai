@@ -32,6 +32,10 @@ public struct Part: Codable, Identifiable, Equatable {
     public var isVocal: Bool
     /// Played on the pads with the built-in drum kit; its takes are lists of hits, not audio.
     public var isDrums: Bool
+    /// True for acoustic/electric guitar parts so the Guitar Tone amp chain applies automatically.
+    public var isGuitar: Bool {
+        return !isVocal && !isDrums && name.lowercased().contains("guitar")
+    }
     public var level: Float
     public var muted: Bool
     public var takes: [Take]
@@ -67,15 +71,95 @@ public enum PolishPreset: String, Codable, CaseIterable {
     }
 }
 
+/// Inline & playback electric guitar amp/FX tone presets designed for an acoustic piezo transducer.
+public enum GuitarTonePreset: String, Codable, CaseIterable, Identifiable {
+    case acoustic, cleanElectric, bluesCrunch, rockDrive, ambient
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .acoustic: return "Acoustic"
+        case .cleanElectric: return "Clean Electric"
+        case .bluesCrunch: return "Blues Crunch"
+        case .rockDrive: return "Rock Drive"
+        case .ambient: return "Dreamy"
+        }
+    }
+}
+
+/// Key-matched vocal pitch-correction (Auto-Tune) intensity presets.
+public enum VocalTuneStyle: String, Codable, CaseIterable, Identifiable {
+    case off, subtle, pop, hard
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .off: return "Off"
+        case .subtle: return "Natural"
+        case .pop: return "Pop"
+        case .hard: return "Hard Tune"
+        }
+    }
+
+    /// Fraction of the pitch error corrected (0...1).
+    public var strength: Double {
+        switch self {
+        case .off: return 0
+        case .subtle: return 0.48
+        case .pop: return 0.82
+        case .hard: return 1.0
+        }
+    }
+
+    /// Frame-to-frame smoothing factor (higher = gentler retune preserving vibrato; lower = instant snap).
+    public var smoothing: Double {
+        switch self {
+        case .off: return 0.9
+        case .subtle: return 0.72
+        case .pop: return 0.42
+        case .hard: return 0.12
+        }
+    }
+
+    /// Picks a voice enhancement & polish style that matches a song's mood/genre.
+    public static func recommended(for blueprint: VibeBlueprint) -> (tune: VocalTuneStyle, polish: PolishPreset, reverb: Float) {
+        let text = [blueprint.title, blueprint.groove, blueprint.musicPrompt, blueprint.styleNotes ?? ""]
+            .joined(separator: " ")
+            .lowercased()
+        if text.contains("trap") || text.contains("hyperpop") || text.contains("808") || text.contains("edm") || text.contains("electronic") {
+            return (.hard, .bright, 0.35)
+        }
+        if text.contains("pop") || text.contains("r&b") || text.contains("rnb") || text.contains("neo-soul") || text.contains("dance") {
+            return (.pop, .natural, 0.32)
+        }
+        if text.contains("acoustic") || text.contains("folk") || text.contains("ballad") || text.contains("jazz") || text.contains("intimate") {
+            return (.subtle, .warm, 0.38)
+        }
+        return (.subtle, .natural, 0.28)
+    }
+}
+
 /// How the recorded vocal is finished: tone and evenness from the preset, plus room sound.
 public struct VocalPolish: Codable, Equatable {
     public var preset = PolishPreset.natural
     /// Room sound, 0 (dry) to 1 (a lot).
     public var reverb: Float = 0.3
+    /// Key-matched pitch correction (Auto-Tune) style.
+    public var tune: VocalTuneStyle = .off
 
-    public init(preset: PolishPreset = .natural, reverb: Float = 0.3) {
+    public init(preset: PolishPreset = .natural, reverb: Float = 0.3, tune: VocalTuneStyle = .off) {
         self.preset = preset
         self.reverb = min(max(reverb, 0), 1)
+        self.tune = tune
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try values.decodeIfPresent(PolishPreset.self, forKey: .preset) ?? .natural
+        reverb = min(max(try values.decodeIfPresent(Float.self, forKey: .reverb) ?? 0.3, 0), 1)
+        tune = try values.decodeIfPresent(VocalTuneStyle.self, forKey: .tune) ?? .off
     }
 }
 
@@ -99,6 +183,8 @@ public struct SongRecording: Codable, Equatable {
     public var drumSnap = 4
     /// Which built-in kit the pads play in this song (a program number from `DrumKit.kits`).
     public var drumKit = 0
+    /// Electric guitar amp/FX tone applied to guitar parts in this song.
+    public var guitarTone = GuitarTonePreset.acoustic
 
     public init() {}
 
@@ -113,6 +199,7 @@ public struct SongRecording: Codable, Equatable {
         nextID = max(try values.decodeIfPresent(Int.self, forKey: .nextID) ?? 0, highest + 1)
         drumSnap = try values.decodeIfPresent(Int.self, forKey: .drumSnap) ?? fallback.drumSnap
         drumKit = try values.decodeIfPresent(Int.self, forKey: .drumKit) ?? fallback.drumKit
+        guitarTone = try values.decodeIfPresent(GuitarTonePreset.self, forKey: .guitarTone) ?? fallback.guitarTone
         if parts.isEmpty { parts = fallback.parts }
     }
 
@@ -323,7 +410,16 @@ public enum AudioData {
 /// Joins a part's included takes into the one file the deck and the export play.
 public enum PartRenderer {
     /// Returns the file to play for this part, or nil when it has nothing to play.
-    public static func render(_ part: Part, song: URL, nudgeMs: Int, bpm: Int = 100, drumSnap: Int = 0, drumKit: Int = 0) throws -> URL? {
+    public static func render(
+        _ part: Part,
+        song: URL,
+        nudgeMs: Int,
+        bpm: Int = 100,
+        drumSnap: Int = 0,
+        drumKit: Int = 0,
+        vocalTune: VocalTuneStyle = .off,
+        songKey: MusicalKey = MusicalKey()
+    ) throws -> URL? {
         let directory = TakeStore.folder(in: song)
         if let imported = part.imported {
             let url = directory.appendingPathComponent(imported)
@@ -364,6 +460,9 @@ public enum PartRenderer {
         if gain != 1 { for index in joined.indices { joined[index] *= gain } }
         let url = TakeStore.mixFile(for: part, song: song)
         try AudioData.writeStereo(joined, rate: rate, to: url)
+        if part.isVocal && vocalTune != .off {
+            try VocalAutoTuner.processFile(at: url, key: songKey, style: vocalTune)
+        }
         return url
     }
 }

@@ -248,4 +248,47 @@ final class VoiceToStemTests: XCTestCase {
         XCTAssertEqual(DrumKit.matchPad(forFileName: "Hand_Clap"), 8)
         XCTAssertEqual(DrumKit.matchPad(forFileName: "Deep_808_Sub"), 15)
     }
+
+    func testVocalAutoTunerPullsSharpVocalTowardKeyAndMatchesMood() throws {
+        let rate = 44_100.0
+        // C4 is 261.63 Hz; sing 35 cents sharp (~267.0 Hz)
+        let sharpC4 = 261.63 * pow(2.0, 35.0 / 1200.0)
+        var samples = [Float](repeating: 0, count: Int(rate * 0.4))
+        for i in 0..<samples.count {
+            let t = Double(i) / rate
+            samples[i] = Float(0.4 * sin(2 * .pi * sharpC4 * t))
+        }
+        let cMajor = MusicalKey(root: 0, scale: .major)
+        let hardCurve = VocalAutoTuner.correctionCurveCents(samples: samples, sampleRate: rate, key: cMajor, style: .hard)
+        XCTAssertFalse(hardCurve.isEmpty)
+        // Steady-state tail should pull down ~35 cents toward C4
+        XCTAssertLessThan(hardCurve.last ?? 0, -25.0)
+        XCTAssertGreaterThan(hardCurve.last ?? -100, -45.0)
+
+        let subtleCurve = VocalAutoTuner.correctionCurveCents(samples: samples, sampleRate: rate, key: cMajor, style: .subtle)
+        XCTAssertGreaterThan(subtleCurve.last ?? -100, hardCurve.last ?? 0, "Subtle should correct less aggressively than Hard Tune")
+
+        // Mood matching
+        let trap = VibeBlueprint(title: "Night", bpm: 140, key: cMajor, groove: "808 trap beat", chords: [], sections: [], musicPrompt: "electronic trap")
+        XCTAssertEqual(VocalTuneStyle.recommended(for: trap).tune, .hard)
+        let folk = VibeBlueprint(title: "Rain", bpm: 78, key: cMajor, groove: "intimate acoustic folk", chords: [], sections: [], musicPrompt: "ballad")
+        XCTAssertEqual(VocalTuneStyle.recommended(for: folk).tune, .subtle)
+
+        // End-to-end offline WAV processing
+        let dir = try makeTempDir()
+        let vocalURL = dir.appendingPathComponent("vocal.wav")
+        try AudioData.writeStereo(samples, rate: rate, to: vocalURL)
+        try VocalAutoTuner.processFile(at: vocalURL, key: cMajor, style: .pop)
+        let out = try AVAudioFile(forReading: vocalURL)
+        XCTAssertGreaterThan(out.length, 10_000)
+
+        // Offline GuitarAmpChain export render
+        var plan = MixPlan()
+        plan.guitarTone = .bluesCrunch
+        plan.parts = [MixPlan.Source(url: vocalURL, gain: 0.9, polished: false, isGuitar: true)]
+        let guitarMix = dir.appendingPathComponent("guitar-mix.wav")
+        try Mixdown.render(plan, to: guitarMix, format: .wav)
+        let renderedMix = try AVAudioFile(forReading: guitarMix)
+        XCTAssertGreaterThan(renderedMix.length, 20_000)
+    }
 }

@@ -23,6 +23,9 @@ public final class RecordingSession: ObservableObject {
     @Published public private(set) var progress = 0.0
     @Published public private(set) var lastExport: URL?
 
+    /// Supplies the song's musical key for key-matched Auto-Tune vocal correction.
+    public var songKey: () -> MusicalKey = { MusicalKey() }
+
     private let hub: AudioHub
     private let work = DispatchQueue(label: "com.bamcio.studiobridge.recording", qos: .userInitiated)
     private var rendered: [Int: URL] = [:]
@@ -53,6 +56,7 @@ public final class RecordingSession: ObservableObject {
         armed = recording.parts.first?.id ?? 0
         hub.setPolish(recording.polish)
         hub.setDrumKit(recording.drumKit)
+        hub.setGuitarTone(recording.guitarTone)
         rebuild(Set(recording.parts.map { $0.id }))
     }
 
@@ -282,8 +286,19 @@ public final class RecordingSession: ObservableObject {
     }
 
     public func setPolish(_ polish: VocalPolish) {
-        recording.polish = VocalPolish(preset: polish.preset, reverb: polish.reverb)
+        let tuneChanged = polish.tune != recording.polish.tune
+        recording.polish = VocalPolish(preset: polish.preset, reverb: polish.reverb, tune: polish.tune)
         hub.setPolish(recording.polish)
+        save()
+        if tuneChanged {
+            rebuild(Set(recording.parts.filter { $0.isVocal && $0.imported == nil }.map { $0.id }))
+        }
+    }
+
+    public func setGuitarTone(_ tone: GuitarTonePreset) {
+        guard tone != recording.guitarTone else { return }
+        recording.guitarTone = tone
+        hub.setGuitarTone(tone)
         save()
     }
 
@@ -305,12 +320,17 @@ public final class RecordingSession: ObservableObject {
         let snap = recording.drumSnap
         let kit = recording.drumKit
         let bpm = hub.bpm
+        let tune = recording.polish.tune
+        let key = songKey()
         work.async { [weak self] in
             var results: [Int: URL?] = [:]
             var problem: String?
             for part in parts {
                 do {
-                    results[part.id] = try PartRenderer.render(part, song: folder, nudgeMs: nudge, bpm: bpm, drumSnap: snap, drumKit: kit)
+                    results[part.id] = try PartRenderer.render(
+                        part, song: folder, nudgeMs: nudge, bpm: bpm, drumSnap: snap, drumKit: kit,
+                        vocalTune: tune, songKey: key
+                    )
                 } catch {
                     results[part.id] = .some(nil)
                     problem = "\(part.name) could not be put together: \(error.localizedDescription)"
@@ -329,7 +349,7 @@ public final class RecordingSession: ObservableObject {
     private func pushToDeck() {
         hub.setExtras(recording.parts.compactMap { part in
             guard let url = rendered[part.id] else { return nil }
-            return ExtraTrack(id: part.id, name: part.name, url: url, volume: part.level, muted: part.muted, polished: part.isVocal)
+            return ExtraTrack(id: part.id, name: part.name, url: url, volume: part.level, muted: part.muted, polished: part.isVocal, isGuitar: part.isGuitar)
         })
     }
 

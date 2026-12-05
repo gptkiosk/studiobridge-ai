@@ -69,14 +69,17 @@ public struct ExtraTrack: Identifiable, Equatable {
     public var muted: Bool
     /// Whether the vocal polish is applied.
     public var polished: Bool
+    /// Whether the electric guitar amp/FX chain is applied.
+    public var isGuitar: Bool
 
-    public init(id: Int, name: String, url: URL, volume: Float, muted: Bool, polished: Bool) {
+    public init(id: Int, name: String, url: URL, volume: Float, muted: Bool, polished: Bool, isGuitar: Bool = false) {
         self.id = id
         self.name = name
         self.url = url
         self.volume = volume
         self.muted = muted
         self.polished = polished
+        self.isGuitar = isGuitar
     }
 }
 
@@ -115,6 +118,13 @@ public final class AudioHub: ObservableObject {
     @Published public private(set) var countIn: Bool
     @Published public private(set) var currentDrumKit: Int = 0
     @Published public private(set) var customPadSamples: [Int: URL] = [:]
+    @Published public private(set) var guitarTone: GuitarTonePreset = .acoustic
+    @Published public private(set) var guitarMonitorOn: Bool = false
+    @Published public private(set) var liveVoiceFXOn: Bool = false
+    @Published public private(set) var liveVoiceTune: VocalTuneStyle = .pop
+
+    /// Supplies the song's base musical key so Live Voice FX tunes to the active (shifted) karaoke key.
+    public var songKeyProvider: () -> MusicalKey = { MusicalKey() }
     @Published public private(set) var isPlaying = false
     /// Length of the longest loaded file, in seconds.
     @Published public private(set) var duration: Double = 0
@@ -160,6 +170,15 @@ public final class AudioHub: ObservableObject {
     private var extraPlayers: [AVAudioPlayerNode] = []
     private var extraFiles: [AVAudioFile] = []
     private var extraChains: [VocalChain?] = []
+    private var extraGuitarChains: [GuitarAmpChain?] = []
+    private var liveAmpEngine: AVAudioEngine?
+    private var liveAmpChain: GuitarAmpChain?
+    private var liveVoiceEngine: AVAudioEngine?
+    private var liveVoiceTimePitch: AVAudioUnitTimePitch?
+    private var liveVoiceChain: VocalChain?
+    private var liveVoiceSmoothedCents: Double = 0
+    private var liveVoiceBuffer: [Float] = []
+    private let liveVoiceLock = NSLock()
     private let drums = AVAudioUnitSampler()
     private var drumsLoaded = false
     private var drumProgram = 0
@@ -542,6 +561,10 @@ public final class AudioHub: ObservableObject {
             chain.attach(to: engine)
             chain.connect(player, to: master, format: format, in: engine)
             chain.apply(polish)
+        } else if let gChain = extraGuitarChains[index] {
+            gChain.attach(to: engine)
+            gChain.connect(player, to: master, format: format, in: engine)
+            gChain.apply(guitarTone)
         } else {
             engine.connect(player, to: master, format: format)
         }
@@ -751,16 +774,19 @@ public final class AudioHub: ObservableObject {
         for (index, player) in extraPlayers.enumerated() where graphBuilt {
             engine.detach(player)
             extraChains[index]?.detach(from: engine)
+            extraGuitarChains[index]?.detach(from: engine)
         }
         extraPlayers = []
         extraFiles = []
         extraChains = []
+        extraGuitarChains = []
         var kept: [ExtraTrack] = []
         for track in tracks {
             guard let file = try? AVAudioFile(forReading: track.url), file.length > 0 else { continue }
             extraPlayers.append(AVAudioPlayerNode())
             extraFiles.append(file)
             extraChains.append(track.polished ? VocalChain() : nil)
+            extraGuitarChains.append(track.isGuitar ? GuitarAmpChain() : nil)
             kept.append(track)
             if graphBuilt { attachExtra(extraPlayers.count - 1) }
         }
@@ -781,6 +807,204 @@ public final class AudioHub: ObservableObject {
     public func setPolish(_ value: VocalPolish) {
         polish = value
         for chain in extraChains { chain?.apply(value) }
+        liveVoiceChain?.apply(value)
+    }
+
+    /// Sets the electric guitar amp/FX preset for both live inline monitoring and recorded guitar parts.
+    public func setGuitarTone(_ preset: GuitarTonePreset) {
+        guitarTone = preset
+        for chain in extraGuitarChains { chain?.apply(preset) }
+        liveAmpChain?.apply(preset)
+    }
+
+    /// Starts or stops real-time inline electric guitar monitoring (Port 3 -> GuitarAmpChain -> output).
+    public func setGuitarMonitor(on: Bool) {
+        if !on {
+            liveAmpEngine?.stop()
+            liveAmpEngine = nil
+            liveAmpChain = nil
+            guitarMonitorOn = false
+            return
+        }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard granted else {
+                    self.message = "Microphone access is off. Allow StudioBridge AI in System Settings → Privacy & Security → Microphone."
+                    self.guitarMonitorOn = false
+                    return
+                }
+                self.startLiveGuitarMonitor()
+            }
+        }
+    }
+
+    /// Sets the Auto-Tune intensity for live karaoke singing in 4 Sing.
+    public func setLiveVoiceTune(_ style: VocalTuneStyle) {
+        liveVoiceTune = style
+        if style == .off {
+            liveVoiceTimePitch?.pitch = 0
+            liveVoiceSmoothedCents = 0
+        }
+    }
+
+    /// Starts or stops real-time Karaoke Voice FX (key-matched Auto-Tune + Vocal Polish + Reverb).
+    public func setLiveVoiceFX(on: Bool) {
+        if !on {
+            liveVoiceEngine?.inputNode.removeTap(onBus: 0)
+            liveVoiceEngine?.stop()
+            liveVoiceEngine = nil
+            liveVoiceTimePitch = nil
+            liveVoiceChain = nil
+            liveVoiceSmoothedCents = 0
+            liveVoiceLock.lock()
+            liveVoiceBuffer = []
+            liveVoiceLock.unlock()
+            liveVoiceFXOn = false
+            return
+        }
+        // Avoid two competing live input engines on the same mixer
+        if guitarMonitorOn { setGuitarMonitor(on: false) }
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                guard granted else {
+                    self.message = "Microphone access is off. Allow StudioBridge AI in System Settings → Privacy & Security → Microphone."
+                    self.liveVoiceFXOn = false
+                    return
+                }
+                self.startLiveVoiceFX()
+            }
+        }
+    }
+
+    private func startLiveVoiceFX() {
+        liveVoiceEngine?.inputNode.removeTap(onBus: 0)
+        liveVoiceEngine?.stop()
+
+        let voiceEngine = AVAudioEngine()
+        let input = voiceEngine.inputNode
+        let output = voiceEngine.outputNode
+        if let inID = resolvedInputDeviceID {
+            try? input.auAudioUnit.setDeviceID(inID)
+        }
+        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
+            try? output.auAudioUnit.setDeviceID(outID)
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            message = "Could not start Live Voice FX: input has no audio channels."
+            liveVoiceFXOn = false
+            return
+        }
+
+        let timePitch = AVAudioUnitTimePitch()
+        timePitch.rate = 1.0
+        timePitch.pitch = 0
+        let chain = VocalChain()
+        voiceEngine.attach(timePitch)
+        chain.attach(to: voiceEngine)
+        voiceEngine.connect(input, to: timePitch, format: format)
+        chain.connect(timePitch, to: voiceEngine.mainMixerNode, format: format, in: voiceEngine)
+        chain.apply(polish)
+
+        let sampleRate = format.sampleRate
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            guard let self = self, let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+            let n = Int(buffer.frameLength)
+            var mono = [Float](repeating: 0, count: n)
+            let c0 = channels[0]
+            if buffer.format.channelCount > 1 {
+                let c1 = channels[1]
+                for i in 0..<n { mono[i] = 0.5 * (c0[i] + c1[i]) }
+            } else {
+                for i in 0..<n { mono[i] = c0[i] }
+            }
+
+            self.liveVoiceLock.lock()
+            self.liveVoiceBuffer.append(contentsOf: mono)
+            if self.liveVoiceBuffer.count > 2048 {
+                self.liveVoiceBuffer.removeFirst(self.liveVoiceBuffer.count - 2048)
+            }
+            let snapshot = self.liveVoiceBuffer.count >= 2048 ? self.liveVoiceBuffer : nil
+            self.liveVoiceLock.unlock()
+
+            guard let window = snapshot else { return }
+            let style = self.liveVoiceTune
+            guard style != .off else {
+                self.liveVoiceTimePitch?.pitch = 0
+                return
+            }
+
+            // Compute active karaoke key (song key shifted by hub.pitch semitones)
+            let baseKey = self.songKeyProvider()
+            let activeKey = MusicalKey(root: baseKey.root + self.pitch, scale: baseKey.scale)
+
+            var targetCents: Double = 0
+            if let freq = VoiceToStem.detectPitchYIN(samples: window, start: 0, length: window.count, sampleRate: sampleRate) {
+                let exactMidi = 69.0 + 12.0 * log2(freq / 440.0)
+                if exactMidi >= 36 && exactMidi <= 88 {
+                    let snapped = Double(VoiceToStem.snapNoteToKey(Int(exactMidi.rounded()), key: activeKey))
+                    let rawCents = (snapped - exactMidi) * 100.0
+                    if abs(rawCents) <= 180.0 {
+                        targetCents = rawCents * style.strength
+                    }
+                }
+            }
+            let alpha = 1.0 - style.smoothing
+            self.liveVoiceSmoothedCents = self.liveVoiceSmoothedCents + alpha * (targetCents - self.liveVoiceSmoothedCents)
+            let clamped = Float(min(max(self.liveVoiceSmoothedCents, -200.0), 200.0))
+            self.liveVoiceTimePitch?.pitch = clamped
+        }
+
+        do {
+            voiceEngine.prepare()
+            try voiceEngine.start()
+            liveVoiceEngine = voiceEngine
+            liveVoiceTimePitch = timePitch
+            liveVoiceChain = chain
+            liveVoiceFXOn = true
+        } catch {
+            input.removeTap(onBus: 0)
+            voiceEngine.stop()
+            message = "Could not start Live Voice FX: \(error.localizedDescription)"
+            liveVoiceFXOn = false
+        }
+    }
+
+    private func startLiveGuitarMonitor() {
+        if liveVoiceFXOn { setLiveVoiceFX(on: false) }
+        liveAmpEngine?.stop()
+        let ampEngine = AVAudioEngine()
+        let input = ampEngine.inputNode
+        let output = ampEngine.outputNode
+        if let inID = resolvedInputDeviceID {
+            try? input.auAudioUnit.setDeviceID(inID)
+        }
+        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
+            try? output.auAudioUnit.setDeviceID(outID)
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.channelCount > 0, format.sampleRate > 0 else {
+            message = "Could not start live guitar amp monitor: input has no audio channels."
+            guitarMonitorOn = false
+            return
+        }
+        let chain = GuitarAmpChain()
+        chain.attach(to: ampEngine)
+        chain.connect(input, to: ampEngine.mainMixerNode, format: format, in: ampEngine)
+        chain.apply(guitarTone)
+        do {
+            ampEngine.prepare()
+            try ampEngine.start()
+            liveAmpEngine = ampEngine
+            liveAmpChain = chain
+            guitarMonitorOn = true
+        } catch {
+            ampEngine.stop()
+            message = "Could not start live guitar amp monitor: \(error.localizedDescription)"
+            guitarMonitorOn = false
+        }
     }
 
     /// Everything that is audible now, as a plan for the export. The metronome is left out.
@@ -788,6 +1012,7 @@ public final class AudioHub: ObservableObject {
         var plan = MixPlan()
         plan.pitch = pitch
         plan.polish = polish
+        plan.guitarTone = guitarTone
         let gains = DeckMath.gains(stems: stems, mode: mode)
         let anySolo = stems.contains { $0.solo }
         for slot in 0..<AudioHub.audioSlots {
@@ -800,7 +1025,7 @@ public final class AudioHub: ObservableObject {
             }
         }
         for track in extras {
-            plan.parts.append(MixPlan.Source(url: track.url, gain: (track.muted || anySolo) ? 0 : track.volume, polished: track.polished))
+            plan.parts.append(MixPlan.Source(url: track.url, gain: (track.muted || anySolo) ? 0 : track.volume, polished: track.polished, isGuitar: track.isGuitar))
         }
         return plan
     }
@@ -1141,6 +1366,8 @@ public final class AudioHub: ObservableObject {
 
     public func shutDown() {
         haltPlayers()
+        setGuitarMonitor(on: false)
+        setLiveVoiceFX(on: false)
         meter.stop()
         meterTimer?.invalidate()
         engine.stop()

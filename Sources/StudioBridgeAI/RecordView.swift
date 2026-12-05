@@ -27,6 +27,14 @@ struct RecordView: View {
         return PolishPreset.allCases.map { StudioSegmented.Item($0, $0.title) }
     }
 
+    private var tuneOptions: [StudioDropdown<VocalTuneStyle>.Option] {
+        return VocalTuneStyle.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+    }
+
+    private var guitarToneOptions: [StudioDropdown<GuitarTonePreset>.Option] {
+        return GuitarTonePreset.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             RecordTransport(recording: recording, hub: hub, clock: hub.clock)
@@ -429,7 +437,7 @@ struct RecordView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Vocal polish").font(.system(size: 11, weight: .medium)).foregroundColor(Theme.dim)
                     StudioSegmented(
-                        selection: Binding(get: { polish.preset }, set: { self.recording.setPolish(VocalPolish(preset: $0, reverb: polish.reverb)) }),
+                        selection: Binding(get: { polish.preset }, set: { self.recording.setPolish(VocalPolish(preset: $0, reverb: polish.reverb, tune: polish.tune)) }),
                         items: polishItems
                     )
                     .frame(width: 264)
@@ -437,12 +445,12 @@ struct RecordView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Room sound").font(.system(size: 11, weight: .medium)).foregroundColor(Theme.dim)
                     StudioSlider(
-                        value: Binding(get: { Double(polish.reverb) }, set: { self.recording.setPolish(VocalPolish(preset: polish.preset, reverb: Float($0))) }),
+                        value: Binding(get: { Double(polish.reverb) }, set: { self.recording.setPolish(VocalPolish(preset: polish.preset, reverb: Float($0), tune: polish.tune)) }),
                         range: 0...1,
                         trackHeight: 4,
                         thumbSize: 13
                     )
-                    .frame(width: 100)
+                    .frame(width: 96)
                     .padding(.vertical, 5)
                 }
                 VStack(alignment: .leading, spacing: 4) {
@@ -471,6 +479,62 @@ struct RecordView: View {
                 .disabled(recording.isExporting || hub.isRecording)
                 .help("Mixes everything you can hear now into one file. The metronome is left out.")
             }
+
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Text("Auto-Tune (\(bridge.config.key.title))")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Theme.dim)
+                    StudioDropdown(
+                        selection: Binding(
+                            get: { polish.tune },
+                            set: { self.recording.setPolish(VocalPolish(preset: polish.preset, reverb: polish.reverb, tune: $0)) }
+                        ),
+                        options: tuneOptions
+                    )
+                    .frame(width: 112)
+                    .help("Snaps recorded vocal pitch toward \(bridge.config.key.title)")
+                    if let bp = session.blueprint {
+                        Button(action: {
+                            let rec = VocalTuneStyle.recommended(for: bp)
+                            self.recording.setPolish(VocalPolish(preset: rec.polish, reverb: rec.reverb, tune: rec.tune))
+                        }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "sparkles").foregroundColor(Theme.accentGold)
+                                Text("Match Mood")
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                        }
+                        .help("Matches Auto-Tune, vocal polish, and room sound to \(bp.title)'s mood")
+                    }
+                }
+
+                Rectangle().fill(Theme.strokeStrong).frame(width: 1, height: 16)
+
+                HStack(spacing: 6) {
+                    Image(systemName: "guitars.fill").font(.system(size: 11)).foregroundColor(Theme.accentGold)
+                    Text("Guitar Tone")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(Theme.dim)
+                    StudioDropdown(
+                        selection: Binding(
+                            get: { self.recording.recording.guitarTone },
+                            set: { self.recording.setGuitarTone($0) }
+                        ),
+                        options: guitarToneOptions
+                    )
+                    .frame(width: 132)
+                    .help("Transforms acoustic piezo guitar into Clean Electric, Blues Crunch, Rock Drive, or Dreamy")
+                    StudioCheckbox(
+                        title: "Live Amp",
+                        isOn: Binding(get: { self.hub.guitarMonitorOn }, set: { self.hub.setGuitarMonitor(on: $0) })
+                    )
+                    .help("Hear the selected electric guitar tone live as you play (use headphones on MG10XU)")
+                }
+
+                Spacer(minLength: 0)
+            }
+
             HStack(spacing: 10) {
                 if recording.isExporting {
                     ProgressView(value: recording.progress).frame(width: 160)

@@ -283,10 +283,20 @@ private struct RigOverviewCard: View {
             StudioDivider()
             HStack(spacing: 8) {
                 StudioCheckbox(
-                    title: "Live guitar tuner & monitor",
+                    title: "Live guitar tuner",
                     isOn: Binding(get: { self.hub.meterOn }, set: { self.hub.setMeter(on: $0) })
                 )
-                Spacer()
+                Spacer(minLength: 4)
+                StudioDropdown(
+                    selection: Binding(get: { self.hub.guitarTone }, set: { self.hub.setGuitarTone($0) }),
+                    options: GuitarTonePreset.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+                )
+                .frame(width: 128)
+                StudioCheckbox(
+                    title: "Live Amp",
+                    isOn: Binding(get: { self.hub.guitarMonitorOn }, set: { self.hub.setGuitarMonitor(on: $0) })
+                )
+                .help("Transform Port 3 acoustic guitar inline into an electric guitar amp sound (use headphones)")
             }
             if hub.meterOn {
                 GuitarTunerStrip(levels: hub.levels, active: hub.meterOn)

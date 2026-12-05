@@ -24,6 +24,10 @@ struct LyricsView: View {
         return VoiceRange.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
     }
 
+    private var liveTuneOptions: [StudioDropdown<VocalTuneStyle>.Option] {
+        return VocalTuneStyle.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             PracticeTransport(hub: hub, clock: hub.clock)
@@ -115,6 +119,19 @@ struct LyricsView: View {
             HStack(spacing: 10) {
                 timingControls
                 Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    StudioCheckbox(
+                        title: "Live Voice FX",
+                        isOn: Binding(get: { self.hub.liveVoiceFXOn }, set: { self.hub.setLiveVoiceFX(on: $0) })
+                    )
+                    .help("Live Karaoke Auto-Tune + Vocal Polish on your mic (use headphones to avoid feedback)")
+                    StudioDropdown(
+                        selection: Binding(get: { self.hub.liveVoiceTune }, set: { self.hub.setLiveVoiceTune($0) }),
+                        options: liveTuneOptions
+                    )
+                    .frame(width: 106)
+                    .help("Live pitch-correction strength, automatically matched to the song's active key")
+                }
                 sessionStatus
             }
         }

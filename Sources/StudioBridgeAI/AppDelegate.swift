@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         // The coach plays through the same kit and piano as the user, and lights the pads.
         coach.tempo = { [weak self] in self?.hub.bpm ?? 100 }
+        recording.songKey = { [weak self] in self?.bridge.config.key ?? MusicalKey() }
+        hub.songKeyProvider = { [weak self] in self?.bridge.config.key ?? MusicalKey() }
         coach.onDrum = { [weak self] pad, velocity in self?.hub.hitDrum(pad: pad, velocity: velocity) }
         coach.onPiano = { [weak self] message in self?.bridge.midi.sendToPiano(message) }
         coach.onPads = { [weak self] pads in self?.bridge.lightPads(pads) }
