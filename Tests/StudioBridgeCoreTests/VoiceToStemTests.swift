@@ -202,5 +202,13 @@ final class VoiceToStemTests: XCTestCase {
 
         prompter.nudgeTimings(by: -0.5)
         XCTAssertEqual(prompter.timings, [1.5, 5.5])
+
+        let firstRange = prompter.timeRange(ofLine: 0, totalDuration: 20.0)
+        XCTAssertEqual(firstRange?.start ?? -1, 1.5, accuracy: 0.01)
+        XCTAssertEqual(firstRange?.end ?? -1, 5.5, accuracy: 0.01)
+
+        let lastRange = prompter.timeRange(ofLine: 1, totalDuration: 7.0)
+        XCTAssertEqual(lastRange?.start ?? -1, 5.5, accuracy: 0.01)
+        XCTAssertEqual(lastRange?.end ?? -1, 7.0, accuracy: 0.01)
     }
 }

@@ -699,6 +699,20 @@ public final class Teleprompter: ObservableObject {
         return startOffset + Double(id) * 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine)
     }
 
+    /// Start and end time (in seconds) for a single lyric line, used for line-by-line vocal looping.
+    public func timeRange(ofLine id: Int, totalDuration: Double = 0) -> (start: Double, end: Double)? {
+        guard let start = startTime(ofLine: id) else { return nil }
+        let fallbackSpan = max(1.0, 60.0 / Double(max(tempo(), 1)) * Double(beatsPerLine))
+        let rawEnd: Double
+        if id + 1 < sheet.lines.count, let nextStart = startTime(ofLine: id + 1), nextStart > start + 0.35 {
+            rawEnd = nextStart
+        } else {
+            rawEnd = start + fallbackSpan
+        }
+        let end = totalDuration > start + 0.5 ? min(rawEnd, totalDuration) : rawEnd
+        return (start: start, end: max(start + 0.5, end))
+    }
+
     /// "The singing starts here": anchors the evenly spread lines to a moment in the song.
     public func setStartOffset(_ seconds: Double) {
         startOffset = max(0, seconds)
