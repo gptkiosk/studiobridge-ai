@@ -245,18 +245,16 @@ struct VoiceToStemSheet: View {
                     HStack(spacing: 14) {
                         HStack(spacing: 6) {
                             Text("Drum Kit").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.dim)
-                            Picker("", selection: Binding(
-                                get: { self.voice.drumKit },
-                                set: { val in
-                                    self.voice.drumKit = val
-                                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
-                                }
-                            )) {
-                                ForEach(DrumKit.kits, id: \.program) { kit in
-                                    Text(kit.name).tag(kit.program)
-                                }
-                            }
-                            .labelsHidden()
+                            StudioDropdown(
+                                selection: Binding(
+                                    get: { self.voice.drumKit },
+                                    set: { val in
+                                        self.voice.drumKit = val
+                                        self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                                    }
+                                ),
+                                options: DrumKit.kits.map { StudioDropdown.Option(value: $0.program, label: $0.name) }
+                            )
                             .frame(width: 130)
                         }
 
@@ -289,19 +287,17 @@ struct VoiceToStemSheet: View {
                     HStack(spacing: 14) {
                         HStack(spacing: 6) {
                             Text("Instrument").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.dim)
-                            Picker("", selection: Binding(
-                                get: { self.voice.instrument },
-                                set: { inst in
-                                    self.voice.instrument = inst
-                                    self.voice.octaveShift = inst.defaultOctaveShift
-                                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
-                                }
-                            )) {
-                                ForEach(MelodicInstrument.allCases) { inst in
-                                    Text(inst.title).tag(inst)
-                                }
-                            }
-                            .labelsHidden()
+                            StudioDropdown(
+                                selection: Binding(
+                                    get: { self.voice.instrument },
+                                    set: { inst in
+                                        self.voice.instrument = inst
+                                        self.voice.octaveShift = inst.defaultOctaveShift
+                                        self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                                    }
+                                ),
+                                options: MelodicInstrument.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+                            )
                             .frame(width: 150)
                         }
 
@@ -333,19 +329,21 @@ struct VoiceToStemSheet: View {
                         )
                         HStack(spacing: 6) {
                             Text("Octave").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.dim)
-                            Picker("", selection: Binding(
-                                get: { self.voice.octaveShift },
-                                set: { val in
-                                    self.voice.octaveShift = val
-                                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
-                                }
-                            )) {
-                                Text("-1 (Low)").tag(-1)
-                                Text("0 (Normal)").tag(0)
-                                Text("+1 (High)").tag(1)
-                            }
-                            .labelsHidden()
-                            .frame(width: 105)
+                            StudioDropdown(
+                                selection: Binding(
+                                    get: { self.voice.octaveShift },
+                                    set: { val in
+                                        self.voice.octaveShift = val
+                                        self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                                    }
+                                ),
+                                options: [
+                                    StudioDropdown.Option(value: -1, label: "-1 (Low)"),
+                                    StudioDropdown.Option(value: 0, label: "0 (Normal)"),
+                                    StudioDropdown.Option(value: 1, label: "+1 (High)"),
+                                ]
+                            )
+                            .frame(width: 112)
                         }
                         Spacer(minLength: 0)
                     }
@@ -357,37 +355,37 @@ struct VoiceToStemSheet: View {
     private var quantizePicker: some View {
         HStack(spacing: 6) {
             Text("Snap").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.dim)
-            Picker("", selection: Binding(
-                get: { self.voice.quantize },
-                set: { val in
-                    self.voice.quantize = val
-                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
-                }
-            )) {
-                ForEach(QuantizeGrid.allCases) { grid in
-                    Text(grid.title).tag(grid)
-                }
-            }
-            .labelsHidden()
-            .frame(width: 96)
+            StudioDropdown(
+                selection: Binding(
+                    get: { self.voice.quantize },
+                    set: { val in
+                        self.voice.quantize = val
+                        self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                    }
+                ),
+                options: QuantizeGrid.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
+            )
+            .frame(width: 102)
         }
     }
 
     private var loopPicker: some View {
         HStack(spacing: 6) {
             Text("Repeat").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.dim)
-            Picker("", selection: Binding(
-                get: { self.voice.loopRepeat },
-                set: { val in
-                    self.voice.loopRepeat = val
-                    self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
-                }
-            )) {
-                Text("1×").tag(1)
-                Text("2×").tag(2)
-                Text("4×").tag(4)
-            }
-            .labelsHidden()
+            StudioDropdown(
+                selection: Binding(
+                    get: { self.voice.loopRepeat },
+                    set: { val in
+                        self.voice.loopRepeat = val
+                        self.voice.reRender(bpm: self.hub.bpm, key: self.songKey)
+                    }
+                ),
+                options: [
+                    StudioDropdown.Option(value: 1, label: "1×"),
+                    StudioDropdown.Option(value: 2, label: "2×"),
+                    StudioDropdown.Option(value: 4, label: "4×"),
+                ]
+            )
             .frame(width: 68)
         }
     }
@@ -535,12 +533,14 @@ struct VoiceToStemSheet: View {
 
             HStack(spacing: 6) {
                 Text("Add to").font(.system(size: 12)).foregroundColor(Theme.dim).fixedSize(horizontal: true, vertical: false)
-                Picker("", selection: $targetSlot) {
-                    Text("Backing track").tag(0)
-                    Text("Rhythm / drums").tag(1)
-                }
-                .labelsHidden()
-                .frame(width: 128)
+                StudioDropdown(
+                    selection: $targetSlot,
+                    options: [
+                        StudioDropdown.Option(value: 0, label: "Backing track"),
+                        StudioDropdown.Option(value: 1, label: "Rhythm / drums"),
+                    ]
+                )
+                .frame(width: 136)
             }
 
             Button(action: addStemToMix) {

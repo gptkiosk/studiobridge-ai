@@ -1,3 +1,4 @@
+import AVFoundation
 import StudioBridgeCore
 import SwiftUI
 
@@ -9,16 +10,20 @@ struct LyricsView: View {
     @ObservedObject var hub: AudioHub
     @ObservedObject var chords: ChordPlayer
     @ObservedObject var splitter: SplitterSession
+    var songKey: MusicalKey = MusicalKey()
     @State private var showEditor = false
     /// The line whose guide melody is playing.
     @State private var playingLine: Int?
-    /// Line-by-line vocal trainer mode (loop one line with Guide Singer / Call & Response + live pitch).
+    /// Line-by-line vocal mastery trainer state.
     @State private var trainerEnabled = false
     @State private var trainerLineID: Int = 0
-    @State private var isLoopingLine = false
+    @State private var trainerPhase: LineTrainerPhase = .idle
     @State private var callAndResponse = true
-    @State private var isUserTurn = false
     @State private var savedModeBeforeTrainer: KaraokeMode?
+    @State private var scorer = LinePitchScorer(masteryThreshold: 78)
+    @State private var progress = LineTrainerProgress()
+    @State private var trainerToken: Int = 0
+    @State private var trainerBanner: String = ""
 
     private var voiceOptions: [StudioDropdown<VoiceRange>.Option] {
         return VoiceRange.allCases.map { StudioDropdown.Option(value: $0, label: $0.title) }
@@ -58,6 +63,9 @@ struct LyricsView: View {
         }
         .onReceive(hub.clock.$position) { pos in
             self.handleTrainerTick(position: pos)
+        }
+        .onReceive(hub.levels.$tuner) { reading in
+            self.handleTrainerPitch(reading)
         }
         .onDisappear {
             self.stopLineLoop()
@@ -295,13 +303,14 @@ struct LyricsView: View {
         }
     }
 
-    // MARK: Line-by-Line Vocal Trainer
+    // MARK: Line-by-Line Vocal Mastery Trainer
 
-    private var activeTrainerLine: LyricSheet.Line? {
-        let all = prompter.sheet.lines
-        guard !all.isEmpty else { return nil }
-        let idx = min(max(trainerLineID, 0), all.count - 1)
-        return all[idx]
+    private var isTrainerRunning: Bool {
+        return trainerPhase != .idle
+    }
+
+    private var activeKaraokeKey: MusicalKey {
+        return MusicalKey(root: songKey.root + hub.pitch, scale: songKey.scale)
     }
 
     private var lineTrainerCard: some View {
@@ -311,52 +320,113 @@ struct LyricsView: View {
         let sectionName = prompter.sheet.sections.indices.contains(line.section) ? prompter.sheet.sections[line.section].name : ""
         let entry = session.guide?.entry(for: line.text)
         let hasAudio = hub.duration > 0
+        let masteredCount = progress.masteredLines.filter { $0 < all.count }.count
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("LINE \(idx + 1) OF \(all.count)\(sectionName.isEmpty ? "" : " · " + sectionName.uppercased())")
-                    .font(.system(size: 10.5, weight: .heavy))
-                    .tracking(1.2)
-                    .foregroundColor(Theme.accentGold)
+            // Mastery progression strip across all lines of the song
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("LINE \(idx + 1) OF \(all.count)\(sectionName.isEmpty ? "" : " · " + sectionName.uppercased())")
+                        .font(.system(size: 10.5, weight: .heavy))
+                        .tracking(1.2)
+                        .foregroundColor(Theme.accentGold)
 
-                if isLoopingLine && callAndResponse {
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(isUserTurn ? Theme.good : Theme.accentGold)
-                            .frame(width: 7, height: 7)
-                        Text(isUserTurn ? "YOUR TURN — SING!" : "GUIDE SINGS — LISTEN")
-                            .font(.system(size: 10.5, weight: .heavy))
-                            .tracking(0.8)
-                            .foregroundColor(isUserTurn ? Theme.good : Theme.accentGold)
+                    phaseBadge
+
+                    Spacer(minLength: 4)
+
+                    Text("\(masteredCount)/\(all.count) mastered")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(masteredCount == all.count && !all.isEmpty ? Theme.good : Theme.dim)
+
+                    Button(action: { self.selectTrainerLine(max(0, idx - 1)) }) {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left")
+                            Text("Prev")
+                        }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill((isUserTurn ? Theme.good : Theme.accentGold).opacity(0.16)))
+                    .disabled(idx <= 0)
+
+                    Button(action: { self.selectTrainerLine(min(all.count - 1, idx + 1)) }) {
+                        HStack(spacing: 3) {
+                            Text("Next")
+                            Image(systemName: "chevron.right")
+                        }
+                    }
+                    .disabled(idx >= all.count - 1)
                 }
 
-                Spacer(minLength: 4)
-
-                Button(action: { self.selectTrainerLine(max(0, idx - 1)) }) {
-                    HStack(spacing: 3) {
-                        Image(systemName: "chevron.left")
-                        Text("Prev")
+                // Visual per-line mastery pills
+                HStack(spacing: 3) {
+                    ForEach(0..<all.count, id: \.self) { i in
+                        let isMastered = self.progress.masteredLines.contains(i)
+                        let isCurrent = (i == idx)
+                        Button(action: { self.selectTrainerLine(i) }) {
+                            RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                                .fill(isMastered ? Theme.good : (isCurrent ? Theme.accentGold : Theme.surface))
+                                .frame(height: isCurrent ? 7 : 5)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        .help("Line \(i + 1)\(isMastered ? " (Mastered)" : "")")
                     }
                 }
-                .disabled(idx <= 0)
-
-                Button(action: { self.selectTrainerLine(min(all.count - 1, idx + 1)) }) {
-                    HStack(spacing: 3) {
-                        Text("Next")
-                        Image(systemName: "chevron.right")
-                    }
-                }
-                .disabled(idx >= all.count - 1)
             }
 
-            Text(line.text)
-                .font(.system(size: 23, weight: .heavy, design: .rounded))
-                .foregroundColor(Theme.ink)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .center, spacing: 12) {
+                Text(line.text)
+                    .font(.system(size: 22, weight: .heavy, design: .rounded))
+                    .foregroundColor(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if case let .countIn(beat) = trainerPhase {
+                    HStack(spacing: 6) {
+                        ForEach(1...4, id: \.self) { b in
+                            Text("\(b)")
+                                .font(.system(size: 13, weight: .heavy, design: .monospaced))
+                                .foregroundColor(b == beat ? Theme.inkOnAccent : Theme.dim)
+                                .frame(width: 26, height: 26)
+                                .background(Circle().fill(b == beat ? Theme.accentGold : Theme.surface))
+                                .overlay(Circle().stroke(b <= beat ? Theme.accentGold : Theme.stroke, lineWidth: 1.5))
+                        }
+                    }
+                } else if trainerPhase == .userSing {
+                    HStack(spacing: 5) {
+                        Text("Pitch:")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Theme.dim)
+                        Text(scorer.hasEnoughVoice ? "\(scorer.score)%" : "Listening…")
+                            .font(.system(size: 14, weight: .heavy, design: .monospaced))
+                            .foregroundColor(scorer.isMastered ? Theme.good : Theme.accentGold)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Theme.surface))
+                    .overlay(Capsule().stroke(scorer.isMastered ? Theme.good.opacity(0.6) : Theme.stroke, lineWidth: 1))
+                } else if case let .review(score, mastered, hadVoice) = trainerPhase {
+                    HStack(spacing: 6) {
+                        Image(systemName: mastered ? "checkmark.circle.fill" : "arrow.clockwise.circle.fill")
+                            .foregroundColor(mastered ? Theme.good : Theme.warn)
+                        Text(mastered
+                             ? "\(score)% — Mastered!"
+                             : (hadVoice ? "\(score)% — Try again" : "No voice heard — try again"))
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundColor(mastered ? Theme.good : Theme.warn)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill((mastered ? Theme.good : Theme.warn).opacity(0.15)))
+                } else if let best = progress.bestScores[idx] {
+                    Text(progress.masteredLines.contains(idx) ? "Best \(best)% ✓" : "Best \(best)%")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(progress.masteredLines.contains(idx) ? Theme.good : Theme.dim)
+                }
+            }
+
+            if !trainerBanner.isEmpty {
+                Text(trainerBanner)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(Theme.accentGold)
+            }
 
             if let entry = entry {
                 HStack(spacing: 8) {
@@ -386,22 +456,28 @@ struct LyricsView: View {
             HStack(spacing: 10) {
                 Button(action: { self.toggleLineLoop() }) {
                     HStack(spacing: 6) {
-                        Image(systemName: isLoopingLine ? "stop.fill" : "repeat")
-                        Text(isLoopingLine ? "Stop Loop" : (callAndResponse ? "Start Call & Response" : "Loop This Line"))
+                        Image(systemName: isTrainerRunning ? "stop.fill" : "play.fill")
+                        Text(isTrainerRunning ? "Stop Trainer" : "Start Training Line \(idx + 1)")
                             .font(.system(size: 12, weight: .bold))
                     }
                 }
                 .buttonStyle(PrimaryButtonStyle())
                 .disabled(!hasAudio)
                 .help(hasAudio
-                      ? "Loops just this line's audio. In Call & Response, the guide singer plays first, then mutes for your turn."
-                      : "Load or generate a song in 1 Create / 2 Stems to loop this line with the guide singer.")
+                      ? "Counts you in (1-2-3-4) and stays on this line scoring your pitch until mastered (78%+), then moves to the next line."
+                      : "Load or generate a song in 1 Create / 2 Stems to train with the guide singer.")
 
                 StudioCheckbox(
-                    title: "Call & Response (Guide → You)",
+                    title: "Hear guide first",
                     isOn: $callAndResponse
                 )
                 .disabled(!hasAudio)
+
+                Button(progress.masteredLines.contains(idx) ? "Mastered ✓" : "Mark Mastered") {
+                    self.markCurrentLineMastered()
+                }
+                .disabled(progress.masteredLines.contains(idx))
+                .help("Manually mark this line mastered and move to the next line")
 
                 Spacer(minLength: 4)
 
@@ -413,13 +489,44 @@ struct LyricsView: View {
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.surfaceWell))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.accent.opacity(0.42), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.accent.opacity(0.45), lineWidth: 1))
+    }
+
+    private var phaseBadge: some View {
+        Group {
+            switch trainerPhase {
+            case .idle:
+                EmptyView()
+            case .guideListen:
+                badgePill("GUIDE SINGS — LISTEN", color: Theme.accentGold)
+            case .countIn:
+                badgePill("GET READY — COUNT-IN", color: Theme.warn)
+            case .userSing:
+                badgePill("YOUR TURN — SING!", color: Theme.good)
+            case let .review(_, mastered, _):
+                badgePill(mastered ? "LINE MASTERED" : "REPLAYING LINE", color: mastered ? Theme.good : Theme.warn)
+            }
+        }
+    }
+
+    private func badgePill(_ text: String, color: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text)
+                .font(.system(size: 10, weight: .heavy))
+                .tracking(0.8)
+                .foregroundColor(color)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(color.opacity(0.16)))
     }
 
     private func toggleTrainer() {
         trainerEnabled.toggle()
         if trainerEnabled {
             trainerLineID = min(max(prompter.currentLine ?? 0, 0), max(0, prompter.sheet.lines.count - 1))
+            trainerBanner = ""
         } else {
             stopLineLoop()
         }
@@ -428,9 +535,9 @@ struct LyricsView: View {
     private func selectTrainerLine(_ id: Int) {
         let clamped = min(max(id, 0), max(0, prompter.sheet.lines.count - 1))
         trainerLineID = clamped
-        isUserTurn = false
-        if isLoopingLine {
-            startTrainerPass()
+        trainerBanner = ""
+        if isTrainerRunning {
+            startLineSequence(includeGuide: callAndResponse)
         } else if hub.duration > 0, let time = prompter.startTime(ofLine: clamped) {
             hub.seek(to: time)
             prompter.follow(position: time)
@@ -440,37 +547,131 @@ struct LyricsView: View {
     }
 
     private func toggleLineLoop() {
-        if isLoopingLine {
+        if isTrainerRunning {
             stopLineLoop()
         } else {
             savedModeBeforeTrainer = hub.mode
-            isUserTurn = false
-            isLoopingLine = true
-            startTrainerPass()
+            trainerBanner = ""
+            // Turn on live mic pitch scoring automatically when authorized
+            if !hub.meterOn && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
+                hub.setMeter(on: true)
+            }
+            startLineSequence(includeGuide: callAndResponse)
         }
     }
 
-    private func startTrainerPass() {
+    private func startLineSequence(includeGuide: Bool) {
+        trainerToken += 1
         guard hub.duration > 0,
               let range = prompter.timeRange(ofLine: trainerLineID, totalDuration: hub.duration) else {
             stopLineLoop()
             return
         }
-        if callAndResponse {
-            hub.setMode(isUserTurn ? .karaoke : .full)
+        if includeGuide {
+            trainerPhase = .guideListen
+            hub.setMode(.full)
+            hub.seek(to: max(0, range.start - 0.15))
+            prompter.follow(position: range.start)
+            if !hub.isPlaying { hub.play() }
+        } else {
+            beginCountIn()
         }
-        let leadIn = max(0, range.start - 0.25)
-        hub.seek(to: leadIn)
+    }
+
+    private func beginCountIn() {
+        trainerToken += 1
+        let token = trainerToken
+        if hub.isPlaying { hub.pause() }
+        scorer.reset()
+        let beatSec = 60.0 / Double(max(hub.bpm, 40))
+
+        for beat in 1...4 {
+            let delay = Double(beat - 1) * beatSec
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard self.trainerToken == token, self.trainerEnabled else { return }
+                self.trainerPhase = .countIn(beat: beat)
+                // Crisp clave/woodblock count-in click (accented on beat 1)
+                self.hub.hitDrum(pad: 14, velocity: beat == 1 ? 115 : 82)
+            }
+        }
+
+        // Start singer's turn right on beat 5 (downbeat after 4-beat count-in)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0 * beatSec) {
+            guard self.trainerToken == token, self.trainerEnabled else { return }
+            self.beginUserSing()
+        }
+    }
+
+    private func beginUserSing() {
+        guard hub.duration > 0,
+              let range = prompter.timeRange(ofLine: trainerLineID, totalDuration: hub.duration) else {
+            stopLineLoop()
+            return
+        }
+        scorer.reset()
+        trainerPhase = .userSing
+        hub.setMode(.karaoke)
+        hub.seek(to: range.start)
         prompter.follow(position: range.start)
-        if !hub.isPlaying {
-            hub.play()
+        if !hub.isPlaying { hub.play() }
+    }
+
+    private func finishUserSing() {
+        trainerToken += 1
+        let token = trainerToken
+        if hub.isPlaying { hub.pause() }
+
+        let hadVoice = scorer.hasEnoughVoice
+        let score = scorer.score
+        let mastered = scorer.isMastered
+        progress.recordAttempt(line: trainerLineID, score: score, mastered: mastered)
+        trainerPhase = .review(score: score, mastered: mastered, hadVoice: hadVoice)
+
+        let totalLines = prompter.sheet.lines.count
+        if mastered {
+            if let next = progress.nextLine(after: trainerLineID, totalLines: totalLines) {
+                trainerBanner = "Great job (\(score)%)! Advancing to Line \(next + 1)…"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    guard self.trainerToken == token, self.trainerEnabled else { return }
+                    self.trainerLineID = next
+                    self.trainerBanner = ""
+                    self.startLineSequence(includeGuide: self.callAndResponse)
+                }
+            } else {
+                trainerBanner = "All \(totalLines) lines mastered! You're ready for 5 Record."
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    guard self.trainerToken == token else { return }
+                    self.stopLineLoop()
+                }
+            }
+        } else {
+            trainerBanner = hadVoice
+                ? "Scored \(score)% (need \(scorer.masteryThreshold)% to master) — staying on Line \(trainerLineID + 1) and counting in again…"
+                : "No voice heard — check Live voice pitch & mic level, counting in again…"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                guard self.trainerToken == token, self.trainerEnabled else { return }
+                self.trainerBanner = ""
+                // Replay the same line (count-in -> sing again; never advance until mastered!)
+                self.beginCountIn()
+            }
+        }
+    }
+
+    private func markCurrentLineMastered() {
+        let totalLines = prompter.sheet.lines.count
+        progress.recordAttempt(line: trainerLineID, score: max(progress.bestScores[trainerLineID] ?? 100, 100), mastered: true)
+        if let next = progress.nextLine(after: trainerLineID, totalLines: totalLines) {
+            selectTrainerLine(next)
+        } else {
+            trainerBanner = "All \(totalLines) lines mastered!"
+            stopLineLoop()
         }
     }
 
     private func stopLineLoop() {
-        guard isLoopingLine else { return }
-        isLoopingLine = false
-        isUserTurn = false
+        trainerToken += 1
+        guard trainerPhase != .idle else { return }
+        trainerPhase = .idle
         if hub.isPlaying {
             hub.pause()
         }
@@ -481,14 +682,24 @@ struct LyricsView: View {
     }
 
     private func handleTrainerTick(position: Double) {
-        guard trainerEnabled, isLoopingLine, hub.isPlaying else { return }
+        guard trainerEnabled, hub.isPlaying else { return }
         guard let range = prompter.timeRange(ofLine: trainerLineID, totalDuration: hub.duration) else { return }
-        if position >= range.end {
-            if callAndResponse {
-                isUserTurn.toggle()
-            }
-            startTrainerPass()
+
+        if trainerPhase == .guideListen && position >= range.end {
+            // Guide finished this one line -> pause immediately and count the singer in!
+            beginCountIn()
+        } else if trainerPhase == .userSing && position >= range.end {
+            // Singer finished this one line -> pause immediately, score pitch, and either advance or replay!
+            finishUserSing()
         }
+    }
+
+    private func handleTrainerPitch(_ reading: TunerReading?) {
+        guard trainerEnabled, trainerPhase == .userSing, let reading = reading else { return }
+        let all = prompter.sheet.lines
+        guard all.indices.contains(trainerLineID) else { return }
+        let targetNotes = session.guide?.entry(for: all[trainerLineID].text)?.notes ?? []
+        scorer.record(reading, targetNotes: targetNotes, activeKey: activeKaraokeKey)
     }
 
     // MARK: Lines

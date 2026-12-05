@@ -195,7 +195,7 @@ struct ConsoleView: View {
             if tab == .song {
                 SongView(session: session, chords: chords, splitter: splitter, onOpenSettings: { self.activeSheet = .settings })
             } else if tab == .lyrics {
-                LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter)
+                LyricsView(session: session, prompter: prompter, hub: hub, chords: chords, splitter: splitter, songKey: bridge.config.key)
             } else if tab == .learn {
                 LearnView(coach: coach, recording: recording, hub: hub, bridge: bridge, session: session,
                           initial: learnPiano ? .piano : .drums)

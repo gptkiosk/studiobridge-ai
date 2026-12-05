@@ -18,6 +18,14 @@ public struct TunerReading: Equatable {
     public let cents: Int
     public var inTune: Bool { abs(cents) <= 8 }
 
+    public init(noteName: String, pitchClass: String, midiNote: Int, frequency: Double, cents: Int) {
+        self.noteName = noteName
+        self.pitchClass = pitchClass
+        self.midiNote = midiNote
+        self.frequency = frequency
+        self.cents = cents
+    }
+
     /// Standard 6-string guitar tuning MIDI notes: E2 (40), A2 (45), D3 (50), G3 (55), B3 (59), E4 (64).
     public static let guitarStrings: [(label: String, midi: Int)] = [
         ("E", 40), ("A", 45), ("D", 50), ("G", 55), ("B", 59), ("e", 64),

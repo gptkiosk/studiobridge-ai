@@ -51,6 +51,9 @@ cp "$binary" "$app/Contents/MacOS/StudioBridgeAI"
 if [ -f "$here/Resources/AppIcon.icns" ]; then
   cp "$here/Resources/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 fi
+if [ -f "$here/Resources/TokyoLofiCafe.jpg" ]; then
+  cp "$here/Resources/TokyoLofiCafe.jpg" "$app/Contents/Resources/TokyoLofiCafe.jpg"
+fi
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

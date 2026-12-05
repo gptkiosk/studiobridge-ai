@@ -216,12 +216,22 @@ struct StudioDropdown<Selection: Hashable>: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5.5)
         .background(
-            RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
-                .fill(Theme.surfaceWell)
+            ZStack {
+                RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
+                    .fill(Theme.surfaceWell)
+                RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            gradient: Gradient(colors: [Theme.topHighlight, Color.clear]),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.controlCorner, style: .continuous)
-                .stroke(Theme.strokeStrong, lineWidth: 1)
+                .stroke(Theme.accentGold.opacity(0.28), lineWidth: 1)
         )
     }
 }
@@ -269,6 +279,7 @@ struct StudioSegmented<Selection: Hashable>: View {
                             if active {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Theme.warmBarGradient)
+                                    .shadow(color: Theme.accent.opacity(0.32), radius: 5, x: 0, y: 1)
                             } else {
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Color.clear)
