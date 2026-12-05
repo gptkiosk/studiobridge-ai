@@ -171,9 +171,13 @@ public final class AudioHub: ObservableObject {
     private var extraFiles: [AVAudioFile] = []
     private var extraChains: [VocalChain?] = []
     private var extraGuitarChains: [GuitarAmpChain?] = []
-    private var liveAmpEngine: AVAudioEngine?
+    private var liveAmpCaptureEngine: AVAudioEngine?
+    private var liveAmpPlayEngine: AVAudioEngine?
+    private var liveAmpPlayer: AVAudioPlayerNode?
     private var liveAmpChain: GuitarAmpChain?
-    private var liveVoiceEngine: AVAudioEngine?
+    private var liveVoiceCaptureEngine: AVAudioEngine?
+    private var liveVoicePlayEngine: AVAudioEngine?
+    private var liveVoicePlayer: AVAudioPlayerNode?
     private var liveVoiceTimePitch: AVAudioUnitTimePitch?
     private var liveVoiceChain: VocalChain?
     private var liveVoiceSmoothedCents: Double = 0
@@ -820,8 +824,13 @@ public final class AudioHub: ObservableObject {
     /// Starts or stops real-time inline electric guitar monitoring (Port 3 -> GuitarAmpChain -> output).
     public func setGuitarMonitor(on: Bool) {
         if !on {
-            liveAmpEngine?.stop()
-            liveAmpEngine = nil
+            liveAmpCaptureEngine?.inputNode.removeTap(onBus: 0)
+            liveAmpCaptureEngine?.stop()
+            liveAmpPlayer?.stop()
+            liveAmpPlayEngine?.stop()
+            liveAmpCaptureEngine = nil
+            liveAmpPlayEngine = nil
+            liveAmpPlayer = nil
             liveAmpChain = nil
             guitarMonitorOn = false
             return
@@ -851,9 +860,13 @@ public final class AudioHub: ObservableObject {
     /// Starts or stops real-time Karaoke Voice FX (key-matched Auto-Tune + Vocal Polish + Reverb).
     public func setLiveVoiceFX(on: Bool) {
         if !on {
-            liveVoiceEngine?.inputNode.removeTap(onBus: 0)
-            liveVoiceEngine?.stop()
-            liveVoiceEngine = nil
+            liveVoiceCaptureEngine?.inputNode.removeTap(onBus: 0)
+            liveVoiceCaptureEngine?.stop()
+            liveVoicePlayer?.stop()
+            liveVoicePlayEngine?.stop()
+            liveVoiceCaptureEngine = nil
+            liveVoicePlayEngine = nil
+            liveVoicePlayer = nil
             liveVoiceTimePitch = nil
             liveVoiceChain = nil
             liveVoiceSmoothedCents = 0
@@ -863,7 +876,7 @@ public final class AudioHub: ObservableObject {
             liveVoiceFXOn = false
             return
         }
-        // Avoid two competing live input engines on the same mixer
+        // Avoid two competing live input monitors on the same mixer
         if guitarMonitorOn { setGuitarMonitor(on: false) }
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
             DispatchQueue.main.async {
@@ -878,39 +891,54 @@ public final class AudioHub: ObservableObject {
         }
     }
 
+    /// Decoupled capture -> playback graph so AVAudioUnitTimePitch and cross-device/sample-rate
+    /// routing (e.g. Yamaha MG10XU input -> Headphones output) never hit AVAudioEngine's input-chain restriction.
     private func startLiveVoiceFX() {
-        liveVoiceEngine?.inputNode.removeTap(onBus: 0)
-        liveVoiceEngine?.stop()
+        setLiveVoiceFX(on: false)
 
-        let voiceEngine = AVAudioEngine()
-        let input = voiceEngine.inputNode
-        let output = voiceEngine.outputNode
+        let captureEngine = AVAudioEngine()
+        let input = captureEngine.inputNode
         if let inID = resolvedInputDeviceID {
             try? input.auAudioUnit.setDeviceID(inID)
         }
-        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
-            try? output.auAudioUnit.setDeviceID(outID)
-        }
-        let format = input.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        let inFormat = input.outputFormat(forBus: 0)
+        guard inFormat.channelCount > 0, inFormat.sampleRate > 0 else {
             message = "Could not start Live Voice FX: input has no audio channels."
             liveVoiceFXOn = false
             return
         }
 
+        let playEngine = AVAudioEngine()
+        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
+            try? playEngine.outputNode.auAudioUnit.setDeviceID(outID)
+        }
+        let outRate = playEngine.outputNode.outputFormat(forBus: 0).sampleRate
+        let procFormat = AVAudioFormat(standardFormatWithSampleRate: outRate > 0 ? outRate : 44_100, channels: 2)!
+        let converter = AVAudioConverter(from: inFormat, to: procFormat)
+
+        let player = AVAudioPlayerNode()
         let timePitch = AVAudioUnitTimePitch()
         timePitch.rate = 1.0
         timePitch.pitch = 0
         let chain = VocalChain()
-        voiceEngine.attach(timePitch)
-        chain.attach(to: voiceEngine)
-        voiceEngine.connect(input, to: timePitch, format: format)
-        chain.connect(timePitch, to: voiceEngine.mainMixerNode, format: format, in: voiceEngine)
+
+        playEngine.attach(player)
+        playEngine.attach(timePitch)
+        chain.attach(to: playEngine)
+        playEngine.connect(player, to: timePitch, format: procFormat)
+        chain.connect(timePitch, to: playEngine.mainMixerNode, format: procFormat, in: playEngine)
         chain.apply(polish)
 
-        let sampleRate = format.sampleRate
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self = self, let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+        let sampleRate = inFormat.sampleRate
+        input.installTap(onBus: 0, bufferSize: 512, format: inFormat) { [weak self, weak player, weak timePitch] buffer, _ in
+            guard let self = self, let player = player, let channels = buffer.floatChannelData, buffer.frameLength > 0 else { return }
+
+            // 1. Forward audio cleanly to the playback engine (converting sample rate/channels if needed)
+            if let outBuf = Self.convertLiveBuffer(buffer, to: procFormat, converter: converter) {
+                player.scheduleBuffer(outBuf, completionHandler: nil)
+            }
+
+            // 2. Track vocal pitch and update Auto-Tune smoothly
             let n = Int(buffer.frameLength)
             var mono = [Float](repeating: 0, count: n)
             let c0 = channels[0]
@@ -932,11 +960,10 @@ public final class AudioHub: ObservableObject {
             guard let window = snapshot else { return }
             let style = self.liveVoiceTune
             guard style != .off else {
-                self.liveVoiceTimePitch?.pitch = 0
+                timePitch?.pitch = 0
                 return
             }
 
-            // Compute active karaoke key (song key shifted by hub.pitch semitones)
             let baseKey = self.songKeyProvider()
             let activeKey = MusicalKey(root: baseKey.root + self.pitch, scale: baseKey.scale)
 
@@ -954,19 +981,26 @@ public final class AudioHub: ObservableObject {
             let alpha = 1.0 - style.smoothing
             self.liveVoiceSmoothedCents = self.liveVoiceSmoothedCents + alpha * (targetCents - self.liveVoiceSmoothedCents)
             let clamped = Float(min(max(self.liveVoiceSmoothedCents, -200.0), 200.0))
-            self.liveVoiceTimePitch?.pitch = clamped
+            timePitch?.pitch = clamped
         }
 
         do {
-            voiceEngine.prepare()
-            try voiceEngine.start()
-            liveVoiceEngine = voiceEngine
+            playEngine.prepare()
+            try playEngine.start()
+            player.play()
+            captureEngine.prepare()
+            try captureEngine.start()
+            liveVoiceCaptureEngine = captureEngine
+            liveVoicePlayEngine = playEngine
+            liveVoicePlayer = player
             liveVoiceTimePitch = timePitch
             liveVoiceChain = chain
             liveVoiceFXOn = true
         } catch {
             input.removeTap(onBus: 0)
-            voiceEngine.stop()
+            captureEngine.stop()
+            player.stop()
+            playEngine.stop()
             message = "Could not start Live Voice FX: \(error.localizedDescription)"
             liveVoiceFXOn = false
         }
@@ -974,37 +1008,96 @@ public final class AudioHub: ObservableObject {
 
     private func startLiveGuitarMonitor() {
         if liveVoiceFXOn { setLiveVoiceFX(on: false) }
-        liveAmpEngine?.stop()
-        let ampEngine = AVAudioEngine()
-        let input = ampEngine.inputNode
-        let output = ampEngine.outputNode
+        setGuitarMonitor(on: false)
+
+        let captureEngine = AVAudioEngine()
+        let input = captureEngine.inputNode
         if let inID = resolvedInputDeviceID {
             try? input.auAudioUnit.setDeviceID(inID)
         }
-        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
-            try? output.auAudioUnit.setDeviceID(outID)
-        }
-        let format = input.outputFormat(forBus: 0)
-        guard format.channelCount > 0, format.sampleRate > 0 else {
+        let inFormat = input.outputFormat(forBus: 0)
+        guard inFormat.channelCount > 0, inFormat.sampleRate > 0 else {
             message = "Could not start live guitar amp monitor: input has no audio channels."
             guitarMonitorOn = false
             return
         }
+
+        let playEngine = AVAudioEngine()
+        if let outID = AudioDevices.resolve(chosen: outputChoice, mixerMatches: mixerMatches, input: false, in: devices)?.id {
+            try? playEngine.outputNode.auAudioUnit.setDeviceID(outID)
+        }
+        let outRate = playEngine.outputNode.outputFormat(forBus: 0).sampleRate
+        let procFormat = AVAudioFormat(standardFormatWithSampleRate: outRate > 0 ? outRate : 44_100, channels: 2)!
+        let converter = AVAudioConverter(from: inFormat, to: procFormat)
+
+        let player = AVAudioPlayerNode()
         let chain = GuitarAmpChain()
-        chain.attach(to: ampEngine)
-        chain.connect(input, to: ampEngine.mainMixerNode, format: format, in: ampEngine)
+        playEngine.attach(player)
+        chain.attach(to: playEngine)
+        playEngine.connect(player, to: chain.input, format: procFormat)
+        // Connect internal chain nodes from input mixer to playEngine.mainMixerNode
+        playEngine.connect(chain.input, to: chain.preEQ, format: procFormat)
+        playEngine.connect(chain.preEQ, to: chain.distortion, format: procFormat)
+        playEngine.connect(chain.distortion, to: chain.delay, format: procFormat)
+        playEngine.connect(chain.delay, to: chain.reverb, format: procFormat)
+        playEngine.connect(chain.reverb, to: playEngine.mainMixerNode, format: procFormat)
         chain.apply(guitarTone)
+
+        input.installTap(onBus: 0, bufferSize: 512, format: inFormat) { [weak player] buffer, _ in
+            guard let player = player, buffer.frameLength > 0 else { return }
+            if let outBuf = AudioHub.convertLiveBuffer(buffer, to: procFormat, converter: converter) {
+                player.scheduleBuffer(outBuf, completionHandler: nil)
+            }
+        }
+
         do {
-            ampEngine.prepare()
-            try ampEngine.start()
-            liveAmpEngine = ampEngine
+            playEngine.prepare()
+            try playEngine.start()
+            player.play()
+            captureEngine.prepare()
+            try captureEngine.start()
+            liveAmpCaptureEngine = captureEngine
+            liveAmpPlayEngine = playEngine
+            liveAmpPlayer = player
             liveAmpChain = chain
             guitarMonitorOn = true
         } catch {
-            ampEngine.stop()
+            input.removeTap(onBus: 0)
+            captureEngine.stop()
+            player.stop()
+            playEngine.stop()
             message = "Could not start live guitar amp monitor: \(error.localizedDescription)"
             guitarMonitorOn = false
         }
+    }
+
+    private static func convertLiveBuffer(_ input: AVAudioPCMBuffer, to target: AVAudioFormat, converter: AVAudioConverter?) -> AVAudioPCMBuffer? {
+        let ratio = target.sampleRate / max(input.format.sampleRate, 1)
+        let cap = AVAudioFrameCount(max(64, ceil(Double(input.frameLength) * ratio) + 16))
+        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: cap) else { return nil }
+        if input.format == target {
+            out.frameLength = input.frameLength
+            if let src = input.floatChannelData, let dst = out.floatChannelData {
+                let count = Int(input.frameLength)
+                for ch in 0..<Int(target.channelCount) {
+                    dst[ch].update(from: src[ch], count: count)
+                }
+            }
+            return out
+        }
+        guard let converter = converter else { return nil }
+        var delivered = false
+        var err: NSError?
+        converter.convert(to: out, error: &err) { _, outStatus in
+            if delivered {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            delivered = true
+            outStatus.pointee = .haveData
+            return input
+        }
+        return (err == nil && out.frameLength > 0) ? out : nil
     }
 
     /// Everything that is audible now, as a plan for the export. The metronome is left out.
