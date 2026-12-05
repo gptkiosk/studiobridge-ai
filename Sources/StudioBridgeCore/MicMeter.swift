@@ -11,7 +11,7 @@ final class MicMeter {
     private var peakRight: Float = 0
     private var recentMono: [Float] = []
     private var recentSampleRate: Double = 44_100
-    private let windowCapacity = 2048
+    private let windowCapacity = 4096
     private(set) var isRunning = false
     /// The format the input delivers while running.
     private(set) var format: AVAudioFormat?
@@ -89,8 +89,13 @@ final class MicMeter {
             if buffer.format.channelCount > 1 {
                 let c0 = channels[0]
                 let c1 = channels[1]
-                for i in 0..<take {
-                    chunk[i] = 0.5 * (c0[startIdx + i] + c1[startIdx + i])
+                // If a mono instrument (like Port 3 guitar) is stronger on one side, avoid losing 6 dB
+                if left > right * 2.5 {
+                    for i in 0..<take { chunk[i] = c0[startIdx + i] }
+                } else if right > left * 2.5 {
+                    for i in 0..<take { chunk[i] = c1[startIdx + i] }
+                } else {
+                    for i in 0..<take { chunk[i] = 0.5 * (c0[startIdx + i] + c1[startIdx + i]) }
                 }
             } else {
                 let c0 = channels[0]
@@ -107,10 +112,10 @@ final class MicMeter {
         lock.unlock()
     }
 
-    /// Returns the most recent ~46 ms mono sample window for live guitar/vocal tuning.
+    /// Returns the most recent ~85 ms mono sample window for live guitar/vocal tuning.
     func latestWindow() -> (samples: [Float], sampleRate: Double)? {
         lock.lock(); defer { lock.unlock() }
-        guard recentMono.count >= 1024, recentSampleRate > 0 else { return nil }
+        guard recentMono.count >= 2048, recentSampleRate > 0 else { return nil }
         return (recentMono, recentSampleRate)
     }
 

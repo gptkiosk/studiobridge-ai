@@ -113,6 +113,8 @@ public final class AudioHub: ObservableObject {
     @Published public private(set) var pitch: Int
     @Published public private(set) var bpm: Int
     @Published public private(set) var countIn: Bool
+    @Published public private(set) var currentDrumKit: Int = 0
+    @Published public private(set) var customPadSamples: [Int: URL] = [:]
     @Published public private(set) var isPlaying = false
     /// Length of the longest loaded file, in seconds.
     @Published public private(set) var duration: Double = 0
@@ -161,6 +163,9 @@ public final class AudioHub: ObservableObject {
     private let drums = AVAudioUnitSampler()
     private var drumsLoaded = false
     private var drumProgram = 0
+    private var padSampleBuffers: [Int: AVAudioPCMBuffer] = [:]
+    private var padSamplePlayer = AVAudioPlayerNode()
+    private var padSamplePlayerAttached = false
     private var recordingDrums = false
     private var drumHits: [DrumHit] = []
     private var recordingURL: URL?
@@ -861,19 +866,32 @@ public final class AudioHub: ObservableObject {
 
     // MARK: Drum pads
 
-    /// Plays one pad of the built-in kit now, and notes it down when a drum pass is recording.
+    /// Plays one pad of the built-in kit (or a custom high-quality WAV assigned to that pad),
+    /// and notes it down when a drum pass is recording.
     public func hitDrum(pad: Int, velocity: UInt8) {
-        guard DrumKit.pads.indices.contains(pad), DrumKit.isAvailable, startEngine() else { return }
-        if !drumsLoaded {
-            do {
-                try DrumKit.load(into: drums, program: drumProgram)
-                drumsLoaded = true
-            } catch {
-                message = "The built-in drum sounds could not be loaded: \(error.localizedDescription)"
-                return
+        guard DrumKit.pads.indices.contains(pad), startEngine() else { return }
+        if let buffer = padSampleBuffers[pad] {
+            if !padSamplePlayerAttached {
+                engine.attach(padSamplePlayer)
+                engine.connect(padSamplePlayer, to: master, format: buffer.format)
+                padSamplePlayerAttached = true
             }
+            padSamplePlayer.volume = max(0.15, Float(min(max(velocity, 1), 127)) / 127.0)
+            padSamplePlayer.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
+            if !padSamplePlayer.isPlaying { padSamplePlayer.play() }
+        } else {
+            guard DrumKit.isAvailable else { return }
+            if !drumsLoaded {
+                do {
+                    try DrumKit.load(into: drums, program: drumProgram)
+                    drumsLoaded = true
+                } catch {
+                    message = "The built-in drum sounds could not be loaded: \(error.localizedDescription)"
+                    return
+                }
+            }
+            drums.startNote(DrumKit.pads[pad].note, withVelocity: min(max(velocity, 1), 127), onChannel: 0)
         }
-        drums.startNote(DrumKit.pads[pad].note, withVelocity: min(max(velocity, 1), 127), onChannel: 0)
         if isRecording && recordingDrums {
             // What is heard now left the app a moment ago; the hit belongs with what was heard.
             let time = currentPosition() - recordingLatency - shifterDelay
@@ -885,7 +903,64 @@ public final class AudioHub: ObservableObject {
     public func setDrumKit(_ program: Int) {
         guard program != drumProgram else { return }
         drumProgram = program
+        currentDrumKit = program
         drumsLoaded = false
+    }
+
+    /// Assigns (or clears when `url` is nil) a custom high-quality WAV/AIFF/MP3 one-shot sample to a pad.
+    public func setCustomPadSample(_ url: URL?, for pad: Int) {
+        guard DrumKit.pads.indices.contains(pad) else { return }
+        guard let url = url else {
+            padSampleBuffers[pad] = nil
+            customPadSamples[pad] = nil
+            return
+        }
+        do {
+            let file = try AVAudioFile(forReading: url)
+            let frames = AVAudioFrameCount(min(file.length, Int64(file.processingFormat.sampleRate * 8.0)))
+            guard frames > 0,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: frames) else {
+                message = "Could not read sample \(url.lastPathComponent)."
+                return
+            }
+            try file.read(into: buffer, frameCount: frames)
+            if padSamplePlayerAttached {
+                padSamplePlayer.stop()
+                engine.disconnectNodeOutput(padSamplePlayer)
+                engine.connect(padSamplePlayer, to: master, format: buffer.format)
+            }
+            padSampleBuffers[pad] = buffer
+            customPadSamples[pad] = url
+        } catch {
+            message = "Could not load pad sample: \(error.localizedDescription)"
+        }
+    }
+
+    /// Auto-loads a folder of drum/FX one-shots (e.g. Maschine / Splice / Freesound kit) onto matching pads.
+    @discardableResult
+    public func loadCustomKitFolder(_ folder: URL) -> Int {
+        let allowed: Set<String> = ["wav", "aiff", "aif", "mp3", "m4a", "flac"]
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+        ) else { return 0 }
+        var loaded = 0
+        var usedPads = Set<Int>()
+        for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            guard allowed.contains(file.pathExtension.lowercased()) else { continue }
+            if let pad = DrumKit.matchPad(forFileName: file.deletingPathExtension().lastPathComponent),
+               !usedPads.contains(pad) {
+                setCustomPadSample(file, for: pad)
+                usedPads.insert(pad)
+                loaded += 1
+            }
+        }
+        return loaded
+    }
+
+    /// Clears all custom per-pad samples so all 16 pads use the selected built-in kit.
+    public func clearCustomPadSamples() {
+        padSampleBuffers.removeAll()
+        customPadSamples.removeAll()
     }
 
     /// Records pad hits while the song plays, with the same run-up as an audio recording.
@@ -1053,11 +1128,11 @@ public final class AudioHub: ObservableObject {
         // Live guitar & vocal pitch tracking (~12.5 Hz)
         meterTickCount += 1
         if meterTickCount % 2 == 0 {
-            if max(left, right) > 0.015, let window = meter.latestWindow(),
-               let freq = VoiceToStem.detectPitchYIN(samples: window.samples, start: 0, length: window.samples.count, sampleRate: window.sampleRate),
+            if max(left, right) > 0.003, let window = meter.latestWindow(),
+               let freq = VoiceToStem.detectTunerPitch(samples: window.samples, sampleRate: window.sampleRate),
                let reading = TunerReading.from(frequency: freq) {
                 levels.tuner = reading
-                tunerHoldUntil = now.addingTimeInterval(1.2)
+                tunerHoldUntil = now.addingTimeInterval(1.4)
             } else if now > tunerHoldUntil && levels.tuner != nil {
                 levels.tuner = nil
             }

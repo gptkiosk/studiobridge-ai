@@ -211,4 +211,41 @@ final class VoiceToStemTests: XCTestCase {
         XCTAssertEqual(lastRange?.start ?? -1, 5.5, accuracy: 0.01)
         XCTAssertEqual(lastRange?.end ?? -1, 7.0, accuracy: 0.01)
     }
+
+    func testPiezoGuitarTransducerPitchAt48kHzDetectsLowE2AndA2() {
+        let rate = 48_000.0
+        for (freq, expectedName) in [(82.41, "E2"), (110.0, "A2"), (146.83, "D3")] {
+            // Simulate a quiet (0.03) bright acoustic piezo pickup with strong 2nd & 3rd harmonics
+            var samples = [Float](repeating: 0, count: 4096)
+            for i in 0..<samples.count {
+                let t = Double(i) / rate
+                let wave = 0.018 * sin(2 * .pi * freq * t)
+                    + 0.022 * sin(2 * .pi * freq * 2.0 * t)
+                    + 0.015 * sin(2 * .pi * freq * 3.0 * t)
+                samples[i] = Float(wave)
+            }
+            let detected = VoiceToStem.detectTunerPitch(samples: samples, sampleRate: rate)
+            XCTAssertNotNil(detected, "Should detect \(expectedName) on piezo pickup at 48 kHz")
+            let reading = detected.flatMap { TunerReading.from(frequency: $0) }
+            XCTAssertEqual(reading?.noteName, expectedName)
+        }
+    }
+
+    func testDrumKitRecommendedForVibeAndCustomPadFilenameMatching() {
+        let rnb = VibeBlueprint(title: "Midnight", bpm: 92, key: MusicalKey(), groove: "Warm neo-soul 808 groove", chords: [], sections: [], musicPrompt: "r&b chill")
+        XCTAssertEqual(DrumKit.recommendedKit(for: rnb).program, 25)
+
+        let rock = VibeBlueprint(title: "Highway", bpm: 132, key: MusicalKey(), groove: "Driving rock anthem", chords: [], sections: [], musicPrompt: "hard rock guitars")
+        XCTAssertEqual(DrumKit.recommendedKit(for: rock).program, 16)
+
+        let acoustic = VibeBlueprint(title: "Porch", bpm: 72, key: MusicalKey(), groove: "Soft acoustic ballad", chords: [], sections: [], musicPrompt: "intimate folk")
+        XCTAssertEqual(DrumKit.recommendedKit(for: acoustic).program, 40)
+
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Punchy_Kick_01"), 0)
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Acoustic_Snare"), 1)
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Closed_HH"), 2)
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Open_Hat_Bright"), 3)
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Hand_Clap"), 8)
+        XCTAssertEqual(DrumKit.matchPad(forFileName: "Deep_808_Sub"), 15)
+    }
 }

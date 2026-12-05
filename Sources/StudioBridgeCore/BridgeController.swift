@@ -222,6 +222,7 @@ public final class BridgeController: ObservableObject {
         session.onBlueprint = { [weak self, weak hub] blueprint in
             hub?.setBPM(blueprint.bpm)
             self?.setKey(blueprint.key)
+            hub?.setDrumKit(DrumKit.recommendedKit(for: blueprint).program)
         }
         session.onAudioGenerated = { [weak self, weak hub] file, _, thenSplit in
             hub?.load(file, into: StemKind.backing.rawValue)

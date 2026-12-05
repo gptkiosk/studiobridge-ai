@@ -221,9 +221,9 @@ struct ConsoleView: View {
     private var hardware: some View {
         HStack(alignment: .top, spacing: 12) {
             Card {
-                PadDeckView(bridge: bridge)
+                PadDeckView(bridge: bridge, hub: hub, session: session, recording: recording)
             }
-            .frame(width: 410)
+            .frame(width: 420)
 
             VStack(spacing: 12) {
                 Card {

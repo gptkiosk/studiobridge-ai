@@ -765,6 +765,93 @@ public enum VoiceToStem {
         return sampleRate / refinedTau
     }
 
+    /// Pitch detector tuned specifically for live acoustic guitar piezo transducers & voice (68–1000 Hz):
+    /// removes DC offset, normalizes quiet plucks, applies a 2-pole ~1100 Hz low-pass filter to tame
+    /// bright transducer overtones, and guards against octave-up harmonic errors on low strings (E2/A2/D3).
+    public static func detectTunerPitch(samples raw: [Float], sampleRate: Double) -> Double? {
+        guard raw.count >= 1024, sampleRate > 0 else { return nil }
+        let prepared = prepareSamples(raw, gain: 1.5)
+        var peak: Float = 0
+        vDSP_maxmgv(prepared, 1, &peak, vDSP_Length(prepared.count))
+        guard peak > 0.01 else { return nil }
+
+        // 2-pole low-pass at ~1100 Hz to suppress piezo scratch & high harmonics while preserving E2..E5
+        let dt = 1.0 / sampleRate
+        let alpha = Float(dt / (1.0 / (2.0 * Double.pi * 1100.0) + dt))
+        var filtered = [Float](repeating: 0, count: prepared.count)
+        var y1: Float = 0
+        var y2: Float = 0
+        for i in 0..<prepared.count {
+            y1 += alpha * (prepared[i] - y1)
+            y2 += alpha * (y1 - y2)
+            filtered[i] = y2
+        }
+
+        let length = filtered.count
+        let minLag = max(16, Int(sampleRate / 1000.0))
+        let maxLag = min(length / 2 - 2, Int(sampleRate / 68.0))
+        guard maxLag > minLag + 4 else { return nil }
+
+        let halfLen = length / 2
+        var diff = [Float](repeating: 0, count: maxLag + 1)
+        for tau in 1...maxLag {
+            var sum: Float = 0
+            for j in 0..<halfLen {
+                let d = filtered[j] - filtered[j + tau]
+                sum += d * d
+            }
+            diff[tau] = sum
+        }
+
+        var cmnd = [Float](repeating: 1, count: maxLag + 1)
+        var runningSum: Float = 0
+        for tau in 1...maxLag {
+            runningSum += diff[tau]
+            cmnd[tau] = runningSum > 0 ? diff[tau] * Float(tau) / runningSum : 1
+        }
+
+        // Forgiving threshold (0.35) for harmonic-rich acoustic guitar pickups
+        let threshold: Float = 0.35
+        var bestTau = -1
+        for tau in minLag..<(maxLag - 1) {
+            if cmnd[tau] < threshold && cmnd[tau] <= cmnd[tau - 1] && cmnd[tau] <= cmnd[tau + 1] {
+                bestTau = tau
+                break
+            }
+        }
+        if bestTau < 0 {
+            var minVal: Float = 0.45
+            for tau in minLag..<(maxLag - 1) {
+                if cmnd[tau] < minVal {
+                    minVal = cmnd[tau]
+                    bestTau = tau
+                }
+            }
+        }
+        guard bestTau > minLag && bestTau < maxLag else { return nil }
+
+        // Octave-error guard: only prefer 2 * bestTau when bestTau is noticeably imperfect
+        // and 2 * bestTau is a significantly deeper minimum (true sub-harmonic fundamental).
+        let doubleTau = bestTau * 2
+        if cmnd[bestTau] > 0.12 && doubleTau < maxLag - 2 {
+            var localBest = doubleTau
+            for candidate in max(minLag, doubleTau - 4)...min(maxLag - 1, doubleTau + 4) {
+                if cmnd[candidate] < cmnd[localBest] { localBest = candidate }
+            }
+            if cmnd[localBest] < cmnd[bestTau] * 0.72 {
+                bestTau = localBest
+            }
+        }
+
+        let s0 = cmnd[bestTau - 1]
+        let s1 = cmnd[bestTau]
+        let s2 = cmnd[bestTau + 1]
+        let denom = 2.0 * (s0 - 2.0 * s1 + s2)
+        let refinedTau: Double = abs(denom) > 1e-6 ? Double(bestTau) + Double(s0 - s2) / Double(denom) : Double(bestTau)
+        guard refinedTau > 0 else { return nil }
+        return sampleRate / refinedTau
+    }
+
     /// Snaps a MIDI note to the nearest scale degree in `key`.
     public static func snapNoteToKey(_ midi: Int, key: MusicalKey) -> Int {
         let clamped = min(max(midi, 0), 127)

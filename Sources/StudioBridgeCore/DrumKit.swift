@@ -41,6 +41,56 @@ public enum DrumKit {
         return kits.first { $0.program == program }?.name ?? "Standard"
     }
 
+    /// Picks the built-in kit that best matches a song's vibe, genre, and tempo.
+    public static func recommendedKit(for blueprint: VibeBlueprint) -> (program: Int, reason: String) {
+        let text = [blueprint.title, blueprint.groove, blueprint.musicPrompt, blueprint.styleNotes ?? ""]
+            .joined(separator: " ")
+            .lowercased()
+
+        if text.contains("808") || text.contains("trap") || text.contains("hip-hop") || text.contains("hip hop")
+            || text.contains("r&b") || text.contains("rnb") || text.contains("neo-soul") || text.contains("lo-fi") || text.contains("lofi") {
+            return (25, "808 kit matches the hip-hop / R&B / soul vibe")
+        }
+        if text.contains("synth") || text.contains("edm") || text.contains("house") || text.contains("dance")
+            || text.contains("electronic") || text.contains("techno") || text.contains("disco") || text.contains("pop") {
+            return (24, "Electronic kit matches the pop / synth / dance vibe")
+        }
+        if text.contains("rock") || text.contains("punk") || text.contains("metal") || text.contains("grunge")
+            || text.contains("hard") || text.contains("heavy") || text.contains("anthem") {
+            return (16, "Power kit matches the rock / driving vibe")
+        }
+        if text.contains("jazz") || text.contains("ballad") || text.contains("acoustic") || text.contains("folk")
+            || text.contains("brush") || text.contains("soft") || text.contains("intimate") || blueprint.bpm <= 76 {
+            return (40, "Brush kit matches the acoustic / ballad / jazz vibe")
+        }
+        if text.contains("orchestr") || text.contains("cinematic") || text.contains("epic") || text.contains("soundtrack") {
+            return (48, "Orchestral kit matches the cinematic vibe")
+        }
+        return (0, "Standard acoustic kit fits this groove")
+    }
+
+    /// Maps a drum one-shot filename (from Maschine, Splice, Freesound, etc.) to a 0-based pad index.
+    public static func matchPad(forFileName name: String) -> Int? {
+        let lower = name.lowercased()
+        if lower.contains("deep") && lower.contains("kick") || lower.contains("sub") && lower.contains("kick") || lower.contains("808") { return 15 }
+        if lower.contains("kick") || lower.contains("bd_") || lower.hasPrefix("bd ") || lower == "bd" { return 0 }
+        if lower.contains("snare") || lower.contains("sd_") || lower.hasPrefix("sd ") || lower == "sd" { return 1 }
+        if lower.contains("open") && (lower.contains("hat") || lower.contains("hh")) || lower.contains("oh_") { return 3 }
+        if lower.contains("hat") || lower.contains("hh") || lower.contains("ch_") { return 2 }
+        if lower.contains("clap") || lower.contains("cp_") { return 8 }
+        if lower.contains("rim") || lower.contains("sidestick") { return 9 }
+        if lower.contains("crash") { return 7 }
+        if lower.contains("ride") { return 10 }
+        if lower.contains("low") && lower.contains("tom") || lower.contains("floor") { return 4 }
+        if lower.contains("high") && lower.contains("tom") || lower.contains("hi") && lower.contains("tom") { return 6 }
+        if lower.contains("tom") { return 5 }
+        if lower.contains("cowbell") { return 11 }
+        if lower.contains("tamb") { return 12 }
+        if lower.contains("shaker") || lower.contains("cabasa") { return 13 }
+        if lower.contains("clave") || lower.contains("woodblock") { return 14 }
+        return nil
+    }
+
     public static let soundBank = URL(fileURLWithPath: "/System/Library/Components/CoreAudio.component/Contents/Resources/gs_instruments.dls")
 
     public static var isAvailable: Bool {
