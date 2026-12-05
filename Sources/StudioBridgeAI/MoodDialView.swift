@@ -163,7 +163,11 @@ struct MoodColorDialPopover: View {
                     .opacity(mood.rainIntensity == .off ? 0.45 : 1)
 
                     if !mood.rainAudioMuted && mood.rainIntensity != .off {
-                        StudioSlider(value: $mood.rainVolume, range: 0.05...1.0)
+                        StudioSlider(value: $mood.rainVolume, range: 0.0...1.0)
+                        Text("\(Int((mood.rainVolume * 100).rounded()))%")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .foregroundColor(Theme.dim)
+                            .frame(width: 30, alignment: .trailing)
                     } else {
                         Spacer()
                     }

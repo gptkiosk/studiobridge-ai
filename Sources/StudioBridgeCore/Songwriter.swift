@@ -179,8 +179,14 @@ public enum Songwriter {
             lines.append("No reference song was given — write an original song shaped directly by the musician's recorded hook below.")
         }
         if let hook = hook {
-            lines.append("Musician's recorded instrument hook (MUST be the core hook of the song): \(hook.promptDescription)")
-            lines.append("Keep the song's bpm near \(hook.bpm) BPM" + (hook.key.map { " and in the key of \($0.title)" } ?? "") + ", and feature this exact hook prominently in the chords, groove, and musicPrompt.")
+            if hook.usageMode.includesNotesPrompt {
+                lines.append("Musician's recorded instrument hook (MUST be the core hook of the song): \(hook.promptDescription)")
+                lines.append("Keep the song's bpm near \(hook.bpm) BPM" + (hook.key.map { " and in the key of \($0.title)" } ?? "") + ", and feature this exact hook prominently in the chords, groove, and musicPrompt.")
+            } else {
+                // Actual Hook mode: lock tempo & key and leave musical space for the musician's actual recorded stem.
+                lines.append("The musician will layer their own recorded \(hook.instrument.title) hook directly into the mix.")
+                lines.append("Lock the song's tempo to \(hook.bpm) BPM" + (hook.key.map { " and key to \($0.title)" } ?? "") + ", and leave clean musical pocket for their \(hook.instrument.title.lowercased()) hook.")
+            }
         }
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         if !subject.isEmpty { lines.append("What the new song should be about: \(subject)") }

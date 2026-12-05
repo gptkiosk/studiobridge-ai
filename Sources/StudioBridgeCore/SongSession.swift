@@ -327,18 +327,56 @@ public final class SongSession: ObservableObject {
                     blueprint.reference = hook.summary
                 }
                 blueprint.theme = subject.isEmpty ? nil : subject
-                blueprint.hookDescription = hook?.promptDescription
+                blueprint.hookDescription = (hook?.usageMode.includesNotesPrompt == true) ? hook?.promptDescription : nil
+                blueprint.hookInstrument = hook?.instrument
+                blueprint.hookUsageMode = hook?.usageMode
                 self.adopt(blueprint)
             }
         }
     }
 
+    /// URL and stem slot for the song's actual recorded hook WAV when Hook Mode includes actual audio.
+    public var activeHookLayer: (url: URL, slot: Int)? {
+        if let folder = projectFolder,
+           let bp = blueprint,
+           (bp.hookUsageMode ?? .both).includesActualAudio,
+           let fileName = bp.hookAudioFile {
+            let url = folder.appendingPathComponent(fileName)
+            if FileManager.default.fileExists(atPath: url.path) {
+                return (url, (bp.hookInstrument ?? .piano).stemSlot)
+            }
+        }
+        if let hook = recordedHook,
+           hook.usageMode.includesActualAudio,
+           let url = hook.audioURL,
+           FileManager.default.fileExists(atPath: url.path) {
+            return (url, hook.instrument.stemSlot)
+        }
+        return nil
+    }
+
     private func adopt(_ new: VibeBlueprint) {
-        blueprint = new
+        var savedBlueprint = new
+        blueprint = savedBlueprint
         guide = nil
-        lyrics = new.lyricsText
+        lyrics = savedBlueprint.lyricsText
         do {
-            let folder = try ProjectStore.save(new, lyrics: lyrics, root: root)
+            let folder = try ProjectStore.save(savedBlueprint, lyrics: lyrics, root: root)
+            if let hook = recordedHook,
+               hook.usageMode.includesActualAudio,
+               let src = hook.audioURL,
+               FileManager.default.fileExists(atPath: src.path) {
+                let fileName = "Hook - \(hook.instrument.title).wav"
+                let dest = folder.appendingPathComponent(fileName)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try? FileManager.default.removeItem(at: dest)
+                }
+                if (try? FileManager.default.copyItem(at: src, to: dest)) != nil {
+                    savedBlueprint.hookAudioFile = fileName
+                    blueprint = savedBlueprint
+                    _ = try? ProjectStore.save(savedBlueprint, lyrics: lyrics, root: root)
+                }
+            }
             projectFolder = folder
             settings.lastProject = folder.path
             onSettingsChanged?(settings)
@@ -347,7 +385,7 @@ public final class SongSession: ObservableObject {
             projectFolder = nil
             status = .failed("The song was created but could not be saved: \(error.localizedDescription)")
         }
-        onBlueprint?(new)
+        onBlueprint?(savedBlueprint)
     }
 
     // MARK: Singing guide and rewrites

@@ -34,6 +34,39 @@ public enum HookInstrument: String, CaseIterable, Identifiable, Codable {
         case .guitar: return "Play a short riff on your guitar (Yamaha mixer Port 3 / mic), then click Stop."
         }
     }
+
+    /// Which AudioHub stem row receives this hook when layered directly into the song.
+    public var stemSlot: Int {
+        switch self {
+        case .drums: return StemKind.rhythm.rawValue
+        case .piano, .guitar: return StemKind.backing.rawValue
+        }
+    }
+}
+
+/// How a recorded hook should be used when creating and generating the song.
+public enum HookUsageMode: String, CaseIterable, Identifiable, Codable {
+    case notesOnly
+    case actualHook
+    case both
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .notesOnly: return "Notes Hint"
+        case .actualHook: return "Actual Hook"
+        case .both: return "Both"
+        }
+    }
+
+    public var includesNotesPrompt: Bool {
+        return self == .notesOnly || self == .both
+    }
+
+    public var includesActualAudio: Bool {
+        return self == .actualHook || self == .both
+    }
 }
 
 /// An analyzed instrument hook recorded by the musician to seed song creation and audio generation.
@@ -45,9 +78,14 @@ public struct RecordedHook: Codable, Equatable {
     public var durationSeconds: Double
     public var summary: String
     public var promptDescription: String
+    /// Local WAV file of the actual recorded hook (exact guitar audio, or rendered piano/drum take).
+    public var audioURL: URL?
+    /// Whether to use the analyzed notes as an AI hint, layer the actual recorded hook into the song, or both.
+    public var usageMode: HookUsageMode
 
     public init(instrument: HookInstrument, bpm: Int, key: MusicalKey?, tokens: [String],
-                durationSeconds: Double, summary: String, promptDescription: String) {
+                durationSeconds: Double, summary: String, promptDescription: String,
+                audioURL: URL? = nil, usageMode: HookUsageMode = .both) {
         self.instrument = instrument
         self.bpm = bpm
         self.key = key
@@ -55,16 +93,21 @@ public struct RecordedHook: Codable, Equatable {
         self.durationSeconds = durationSeconds
         self.summary = summary
         self.promptDescription = promptDescription
+        self.audioURL = audioURL
+        self.usageMode = usageMode
     }
 }
 
-/// Pure musical analysis for recorded Piano MIDI, Drum Pad MIDI, and Guitar Audio hooks.
+/// Pure musical analysis & audio rendering for recorded Piano MIDI, Drum Pad MIDI, and Guitar Audio hooks.
 public enum HookAnalyzer {
     private static let pitchNames = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
 
     // MARK: - Piano Hook Analysis
 
-    public static func analyzePiano(events: [(time: Double, note: UInt8)], fallbackBPM: Int = 100) -> RecordedHook? {
+    public static func analyzePiano(events: [(time: Double, note: UInt8)],
+                                    fallbackBPM: Int = 100,
+                                    audioURL: URL? = nil,
+                                    usageMode: HookUsageMode = .both) -> RecordedHook? {
         let sorted = events.sorted { $0.time < $1.time }
         guard !sorted.isEmpty else { return nil }
 
@@ -96,7 +139,7 @@ public enum HookAnalyzer {
             }
         }
 
-        let duration = max(0.5, (sorted.last!.time - sorted.first!.time) + 0.5)
+        let duration = max(0.5, (sorted.last!.time - sorted.first!.time) + 0.8)
         let sequence = tokens.prefix(8).joined(separator: " → ")
         let keyTitle = detectedKey?.title ?? "Free key"
         let summary = "Piano hook · ~\(bpm) BPM · \(keyTitle) · \(sequence)"
@@ -115,14 +158,18 @@ public enum HookAnalyzer {
             tokens: tokens,
             durationSeconds: duration,
             summary: summary,
-            promptDescription: prompt
+            promptDescription: prompt,
+            audioURL: audioURL,
+            usageMode: usageMode
         )
     }
 
     // MARK: - Drum Hook Analysis
 
     public static func analyzeDrums(events: [(time: Double, pad: Int)],
-                                    fallbackBPM: Int = 100) -> RecordedHook? {
+                                    fallbackBPM: Int = 100,
+                                    audioURL: URL? = nil,
+                                    usageMode: HookUsageMode = .both) -> RecordedHook? {
         let sorted = events.sorted { $0.time < $1.time }
         guard !sorted.isEmpty else { return nil }
 
@@ -168,13 +215,19 @@ public enum HookAnalyzer {
             tokens: tokens,
             durationSeconds: duration,
             summary: summary,
-            promptDescription: prompt
+            promptDescription: prompt,
+            audioURL: audioURL,
+            usageMode: usageMode
         )
     }
 
     // MARK: - Guitar Audio Hook Analysis
 
-    public static func analyzeGuitar(samples: [Float], sampleRate: Double, fallbackBPM: Int = 100) -> RecordedHook? {
+    public static func analyzeGuitar(samples: [Float],
+                                     sampleRate: Double,
+                                     fallbackBPM: Int = 100,
+                                     audioURL: URL? = nil,
+                                     usageMode: HookUsageMode = .both) -> RecordedHook? {
         guard samples.count >= 4096, sampleRate > 8000 else { return nil }
 
         let windowSize = 4096
@@ -196,7 +249,6 @@ public enum HookAnalyzer {
                 if midi == activeNote {
                     stableCount += 1
                     if stableCount == 2 {
-                        // Avoid duplicating identical consecutive note unless separated by silence
                         if rawEvents.last?.note != midi || (activeStart - (rawEvents.last?.time ?? -1)) > 0.28 {
                             rawEvents.append((activeStart, midi))
                         }
@@ -237,8 +289,233 @@ public enum HookAnalyzer {
             tokens: tokens,
             durationSeconds: duration,
             summary: summary,
-            promptDescription: prompt
+            promptDescription: prompt,
+            audioURL: audioURL,
+            usageMode: usageMode
         )
+    }
+
+    // MARK: - Actual Hook Audio Rendering & Looping
+
+    /// Renders a recorded Piano MIDI hook to a warm stereo Rhodes electric-piano WAV file.
+    @discardableResult
+    public static func renderPianoHook(events: [(time: Double, note: UInt8, velocity: UInt8)],
+                                       bpm: Int,
+                                       to url: URL) -> Bool {
+        let sorted = events.sorted { $0.time < $1.time }
+        guard let first = sorted.first, let last = sorted.last else { return false }
+
+        let sampleRate = 44100.0
+        let rawSpan = max(0.5, last.time - first.time + 0.65)
+        let beatSec = 60.0 / Double(max(60, min(180, bpm)))
+        let barSec = beatSec * 4.0
+        let bars = max(1, Int(ceil(rawSpan / barSec)))
+        let totalSec = Double(bars) * barSec
+        let totalFrames = Int(totalSec * sampleRate)
+        guard totalFrames > 0 else { return false }
+
+        var left = [Float](repeating: 0, count: totalFrames)
+        var right = [Float](repeating: 0, count: totalFrames)
+
+        for ev in sorted {
+            let startFrame = max(0, Int((ev.time - first.time) * sampleRate))
+            let noteDur = min(1.8, max(0.35, beatSec * 1.4))
+            let noteFrames = min(totalFrames - startFrame, Int(noteDur * sampleRate))
+            guard noteFrames > 16 else { continue }
+
+            let freq = 440.0 * pow(2.0, (Double(ev.note) - 69.0) / 12.0)
+            let vel = Float(max(35, Int(ev.velocity))) / 127.0 * 0.28
+            // Gentle stereo spread by pitch (lower slightly left, higher slightly right)
+            let pan = Float(min(max((Double(ev.note) - 48.0) / 36.0, 0.15), 0.85))
+            let gainL = vel * cos(pan * .pi * 0.5)
+            let gainR = vel * sin(pan * .pi * 0.5)
+
+            for i in 0..<noteFrames {
+                let t = Double(i) / sampleRate
+                let attack = min(1.0, t / 0.008)
+                let decay = exp(-t * 2.6)
+                let env = Float(attack * decay)
+                let fundamental = sin(2.0 * .pi * freq * t)
+                let tine = 0.28 * sin(2.0 * .pi * freq * 2.0 * t) * exp(-t * 6.5)
+                let shimmer = 0.10 * sin(2.0 * .pi * freq * 3.0 * t) * exp(-t * 10.0)
+                let sample = Float(fundamental + tine + shimmer) * env
+                left[startFrame + i] += sample * gainL
+                right[startFrame + i] += sample * gainR
+            }
+        }
+
+        normalizeStereo(left: &left, right: &right, targetPeak: 0.82)
+        return writeStereoWAV(left: left, right: right, sampleRate: sampleRate, to: url)
+    }
+
+    /// Renders a recorded Drum Pad MIDI hook to a crisp stereo WAV file aligned to whole bars.
+    @discardableResult
+    public static func renderDrumHook(events: [(time: Double, pad: Int, velocity: UInt8)],
+                                      bpm: Int,
+                                      to url: URL) -> Bool {
+        let sorted = events.sorted { $0.time < $1.time }
+        guard let first = sorted.first, let last = sorted.last else { return false }
+
+        let sampleRate = 44100.0
+        let rawSpan = max(0.5, last.time - first.time + 0.35)
+        let beatSec = 60.0 / Double(max(60, min(180, bpm)))
+        let barSec = beatSec * 4.0
+        let bars = max(1, Int(ceil(rawSpan / barSec)))
+        let totalSec = Double(bars) * barSec
+        let totalFrames = Int(totalSec * sampleRate)
+        guard totalFrames > 0 else { return false }
+
+        var left = [Float](repeating: 0, count: totalFrames)
+        var right = [Float](repeating: 0, count: totalFrames)
+        var rng: UInt64 = 0x9E37_79B9_7F4A_7C15
+
+        for ev in sorted {
+            let startFrame = max(0, Int((ev.time - first.time) * sampleRate))
+            let vel = Float(max(40, Int(ev.velocity))) / 127.0
+            let voice = ev.pad % 8
+            let dur: Double = (voice == 2) ? 0.08 : (voice == 3 ? 0.28 : 0.32)
+            let frames = min(totalFrames - startFrame, Int(dur * sampleRate))
+            guard frames > 16 else { continue }
+
+            for i in 0..<frames {
+                let t = Double(i) / sampleRate
+                rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17
+                let noise = Float(Int64(bitPattern: rng) >> 40) / Float(1 << 23)
+                let s: Float
+                switch voice {
+                case 0: // Kick
+                    let f = 52.0 + 110.0 * exp(-t * 36.0)
+                    s = Float(sin(2.0 * .pi * f * t) * exp(-t * 9.5)) * 0.9
+                case 1: // Snare
+                    let body = Float(sin(2.0 * .pi * 185.0 * t) * exp(-t * 20.0)) * 0.45
+                    let snap = noise * Float(exp(-t * 16.0)) * 0.65
+                    s = body + snap
+                case 2: // Closed Hat
+                    s = noise * Float(exp(-t * 58.0)) * 0.42
+                case 3: // Open Hat
+                    s = noise * Float(exp(-t * 11.0)) * 0.38
+                case 4: // Clap
+                    let burst = (t < 0.035 && Int(t * 100) % 2 == 0) ? 1.0 : exp(-t * 18.0)
+                    s = noise * Float(burst) * 0.6
+                default: // Toms / Perc
+                    let base = 95.0 + Double(voice - 5) * 42.0
+                    let f = base + 55.0 * exp(-t * 26.0)
+                    s = Float(sin(2.0 * .pi * f * t) * exp(-t * 11.0)) * 0.72
+                }
+                left[startFrame + i] += s * vel
+                right[startFrame + i] += s * vel
+            }
+        }
+
+        normalizeStereo(left: &left, right: &right, targetPeak: 0.85)
+        return writeStereoWAV(left: left, right: right, sampleRate: sampleRate, to: url)
+    }
+
+    /// Trims leading silence from a recorded guitar take, peak-normalizes it, and saves as stereo WAV.
+    @discardableResult
+    public static func saveTrimmedGuitarHook(samples: [Float], sampleRate: Double, bpm: Int, to url: URL) -> Bool {
+        guard !samples.isEmpty, sampleRate > 8000 else { return false }
+        let threshold: Float = 0.012
+        var startIdx = 0
+        while startIdx < samples.count && abs(samples[startIdx]) < threshold {
+            startIdx += 1
+        }
+        // Keep 15 ms pre-roll so the first pluck transient isn't clipped
+        startIdx = max(0, startIdx - Int(sampleRate * 0.015))
+        var trimmed = Array(samples[startIdx...])
+        guard trimmed.count >= 2048 else { return false }
+
+        // Pad or snap cleanly to whole bars so it loops in time when layered
+        let beatSec = 60.0 / Double(max(60, min(180, bpm)))
+        let barSec = beatSec * 4.0
+        let rawSec = Double(trimmed.count) / sampleRate
+        let bars = max(1, Int(ceil(rawSec / barSec)))
+        let targetFrames = Int(Double(bars) * barSec * sampleRate)
+        if trimmed.count < targetFrames {
+            trimmed.append(contentsOf: [Float](repeating: 0, count: targetFrames - trimmed.count))
+        }
+        var left = trimmed
+        var right = trimmed
+        normalizeStereo(left: &left, right: &right, targetPeak: 0.82)
+        return writeStereoWAV(left: left, right: right, sampleRate: sampleRate, to: url)
+    }
+
+    /// Seamlessly tiles a recorded hook WAV up to `targetDuration` seconds (with 8 ms crossfades)
+    /// so the actual recorded hook plays cleanly across the generated song in `2 Stems`.
+    @discardableResult
+    public static func renderLoopedHook(sourceURL: URL, targetDuration: Double, to destinationURL: URL) -> Bool {
+        guard targetDuration > 1.0,
+              let file = try? AVAudioFile(forReading: sourceURL) else { return false }
+        let format = file.processingFormat
+        let sr = format.sampleRate
+        let srcFrames = Int(file.length)
+        guard srcFrames > 512,
+              let buf = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(srcFrames)),
+              (try? file.read(into: buf)) != nil,
+              let chData = buf.floatChannelData else { return false }
+
+        let n = Int(buf.frameLength)
+        let chCount = Int(format.channelCount)
+        var srcL = [Float](repeating: 0, count: n)
+        var srcR = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            srcL[i] = chData[0][i]
+            srcR[i] = chCount > 1 ? chData[1][i] : chData[0][i]
+        }
+
+        let targetFrames = max(n, Int(targetDuration * sr))
+        var outL = [Float](repeating: 0, count: targetFrames)
+        var outR = [Float](repeating: 0, count: targetFrames)
+        let fade = min(Int(sr * 0.008), n / 8)
+
+        var pos = 0
+        while pos < targetFrames {
+            let copyCount = min(n, targetFrames - pos)
+            for i in 0..<copyCount {
+                var gain: Float = 1.0
+                if i < fade { gain = Float(i) / Float(max(1, fade)) }
+                if i >= n - fade { gain = min(gain, Float(n - 1 - i) / Float(max(1, fade))) }
+                outL[pos + i] = srcL[i] * gain
+                outR[pos + i] = srcR[i] * gain
+            }
+            pos += n
+        }
+        return writeStereoWAV(left: outL, right: outR, sampleRate: sr, to: destinationURL)
+    }
+
+    private static func normalizeStereo(left: inout [Float], right: inout [Float], targetPeak: Float) {
+        var peak: Float = 0
+        for s in left { peak = max(peak, abs(s)) }
+        for s in right { peak = max(peak, abs(s)) }
+        guard peak > 0.0001 else { return }
+        let scale = min(4.0, targetPeak / peak)
+        for i in 0..<left.count {
+            left[i] = max(-0.98, min(0.98, left[i] * scale))
+            right[i] = max(-0.98, min(0.98, right[i] * scale))
+        }
+    }
+
+    private static func writeStereoWAV(left: [Float], right: [Float], sampleRate: Double, to url: URL) -> Bool {
+        guard left.count == right.count, !left.isEmpty,
+              let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(left.count)),
+              let ch = buffer.floatChannelData else { return false }
+        buffer.frameLength = AVAudioFrameCount(left.count)
+        for i in 0..<left.count {
+            ch[0][i] = left[i]
+            ch[1][i] = right[i]
+        }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+            let outFile = try AVAudioFile(forWriting: url, settings: format.settings)
+            try outFile.write(from: buffer)
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Helpers
@@ -264,7 +541,6 @@ public enum HookAnalyzer {
             ("dim", [0, 3, 6]),
         ]
 
-        // Prefer the lowest played note as the chord root when it matches cleanly.
         let bassPC = Int(notes.min() ?? 60) % 12
         var bestName: String?
         var bestScore = -1
@@ -348,10 +624,11 @@ public enum HookAnalyzer {
     }
 }
 
-/// Live recorder for capturing a short Piano, Drum, or Guitar hook on the Create screen.
-public final class HookRecorder: ObservableObject {
+/// Live recorder & preview player for capturing a short Piano, Drum, or Guitar hook on the Create screen.
+public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published public var selectedInstrument: HookInstrument = .piano
     @Published public private(set) var isRecording = false
+    @Published public private(set) var isPreviewing = false
     @Published public private(set) var elapsedSeconds: Double = 0
     @Published public private(set) var capturedCount: Int = 0
     @Published public private(set) var inputLevel: Float = 0
@@ -359,8 +636,8 @@ public final class HookRecorder: ObservableObject {
 
     private var startDate: Date?
     private var timer: Timer?
-    private var pianoEvents: [(time: Double, note: UInt8)] = []
-    private var drumEvents: [(time: Double, pad: Int)] = []
+    private var pianoEvents: [(time: Double, note: UInt8, velocity: UInt8)] = []
+    private var drumEvents: [(time: Double, pad: Int, velocity: UInt8)] = []
 
     private weak var activeBridge: BridgeController?
     private var previousDrumMode = false
@@ -369,14 +646,49 @@ public final class HookRecorder: ObservableObject {
 
     private let meter = MicMeter()
     private var guitarFileURL: URL?
+    private var previewPlayer: AVAudioPlayer?
 
-    public init() {}
+    public override init() {
+        super.init()
+    }
+
+    public func togglePreview(url: URL?) {
+        if isPreviewing {
+            stopPreview()
+            return
+        }
+        guard let url = url, FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            let player = try AVAudioPlayer(contentsOf: url)
+            player.delegate = self
+            player.prepareToPlay()
+            player.play()
+            previewPlayer = player
+            isPreviewing = true
+        } catch {
+            self.error = "Could not preview hook: \(error.localizedDescription)"
+        }
+    }
+
+    public func stopPreview() {
+        previewPlayer?.stop()
+        previewPlayer = nil
+        isPreviewing = false
+    }
+
+    public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        DispatchQueue.main.async {
+            self.isPreviewing = false
+            self.previewPlayer = nil
+        }
+    }
 
     public func startRecording(bridge: BridgeController,
                                hub: AudioHub,
                                fallbackBPM: Int = 100,
                                onRecorded: @escaping (RecordedHook) -> Void) {
         guard !isRecording else { return }
+        stopPreview()
         error = nil
         pianoEvents.removeAll()
         drumEvents.removeAll()
@@ -391,10 +703,10 @@ public final class HookRecorder: ObservableObject {
         case .piano:
             startDate = Date()
             isRecording = true
-            bridge.onPianoNoteOn = { [weak self] note, _ in
+            bridge.onPianoNoteOn = { [weak self] note, velocity in
                 guard let self = self, self.isRecording, let start = self.startDate else { return }
                 let t = Date().timeIntervalSince(start)
-                self.pianoEvents.append((t, note))
+                self.pianoEvents.append((t, note, velocity))
                 self.capturedCount = self.pianoEvents.count
             }
             startTicker()
@@ -406,10 +718,10 @@ public final class HookRecorder: ObservableObject {
             }
             startDate = Date()
             isRecording = true
-            bridge.onHookPadHit = { [weak self] pad, _ in
+            bridge.onHookPadHit = { [weak self] pad, velocity in
                 guard let self = self, self.isRecording, let start = self.startDate else { return }
                 let t = Date().timeIntervalSince(start)
-                self.drumEvents.append((t, pad))
+                self.drumEvents.append((t, pad, velocity))
                 self.capturedCount = self.drumEvents.count
             }
             startTicker()
@@ -429,7 +741,13 @@ public final class HookRecorder: ObservableObject {
         switch selectedInstrument {
         case .piano:
             activeBridge?.onPianoNoteOn = nil
-            if let hook = HookAnalyzer.analyzePiano(events: pianoEvents, fallbackBPM: fallbackBPM) {
+            let basic = pianoEvents.map { ($0.time, $0.note) }
+            if var hook = HookAnalyzer.analyzePiano(events: basic, fallbackBPM: fallbackBPM) {
+                let wavURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("studiobridge-hook-piano-\(UUID().uuidString.prefix(6)).wav")
+                if HookAnalyzer.renderPianoHook(events: pianoEvents, bpm: hook.bpm, to: wavURL) {
+                    hook.audioURL = wavURL
+                }
                 completion?(hook)
             } else {
                 error = "No piano notes were heard. Play a few notes or chords on your keyboard and try again."
@@ -440,7 +758,13 @@ public final class HookRecorder: ObservableObject {
             if let bridge = activeBridge, bridge.drumMode != previousDrumMode {
                 bridge.setDrumMode(previousDrumMode)
             }
-            if let hook = HookAnalyzer.analyzeDrums(events: drumEvents, fallbackBPM: fallbackBPM) {
+            let basic = drumEvents.map { ($0.time, $0.pad) }
+            if var hook = HookAnalyzer.analyzeDrums(events: basic, fallbackBPM: fallbackBPM) {
+                let wavURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("studiobridge-hook-drums-\(UUID().uuidString.prefix(6)).wav")
+                if HookAnalyzer.renderDrumHook(events: drumEvents, bpm: hook.bpm, to: wavURL) {
+                    hook.audioURL = wavURL
+                }
                 completion?(hook)
             } else {
                 error = "No drum hits were heard. Tap a few pads on your Maschine and try again."
@@ -501,7 +825,7 @@ public final class HookRecorder: ObservableObject {
                 return
             }
             let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("studiobridge-guitar-hook-\(UUID().uuidString.prefix(6)).wav")
+                .appendingPathComponent("studiobridge-guitar-raw-\(UUID().uuidString.prefix(6)).wav")
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             guitarFileURL = url
             meter.startWriting(to: file)
@@ -535,7 +859,6 @@ public final class HookRecorder: ObservableObject {
             if channels == 1 {
                 for i in 0..<n { mono[i] = floatData[0][i] }
             } else {
-                // Pick the louder channel (Yamaha MG10XU guitar transducer is often on L or R)
                 var sumL: Float = 0
                 var sumR: Float = 0
                 for i in 0..<n {
@@ -549,7 +872,12 @@ public final class HookRecorder: ObservableObject {
                     for i in 0..<n { mono[i] = 0.5 * (floatData[0][i] + floatData[1][i]) }
                 }
             }
-            if let hook = HookAnalyzer.analyzeGuitar(samples: mono, sampleRate: format.sampleRate, fallbackBPM: fallbackBPM) {
+            if var hook = HookAnalyzer.analyzeGuitar(samples: mono, sampleRate: format.sampleRate, fallbackBPM: fallbackBPM) {
+                let cleanURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("studiobridge-hook-guitar-\(UUID().uuidString.prefix(6)).wav")
+                if HookAnalyzer.saveTrimmedGuitarHook(samples: mono, sampleRate: format.sampleRate, bpm: hook.bpm, to: cleanURL) {
+                    hook.audioURL = cleanURL
+                }
                 capturedCount = hook.tokens.count
                 completion?(hook)
             } else {

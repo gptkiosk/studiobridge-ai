@@ -97,4 +97,28 @@ final class InstrumentHookTests: XCTestCase {
         XCTAssertTrue(musicPrompt.contains("Anchor the arrangement around this exact hook:"))
         XCTAssertTrue(musicPrompt.contains("Am7 -> Fmaj7"))
     }
+
+    func testActualHookRendersPlayableWAVAndLoopsToSongDuration() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hook-test-\(UUID().uuidString.prefix(6))")
+        let pianoURL = dir.appendingPathComponent("piano.wav")
+        let drumURL = dir.appendingPathComponent("drums.wav")
+        let loopURL = dir.appendingPathComponent("piano-loop.wav")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let pianoEvents: [(time: Double, note: UInt8, velocity: UInt8)] = [
+            (0.0, 57, 100), (0.01, 60, 96), (0.02, 64, 92),
+            (0.6, 53, 100), (0.61, 57, 96), (0.62, 60, 92),
+        ]
+        XCTAssertTrue(HookAnalyzer.renderPianoHook(events: pianoEvents, bpm: 100, to: pianoURL))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pianoURL.path))
+
+        let drumEvents: [(time: Double, pad: Int, velocity: UInt8)] = [
+            (0.0, 0, 110), (0.5, 1, 105), (1.0, 0, 110), (1.5, 1, 105),
+        ]
+        XCTAssertTrue(HookAnalyzer.renderDrumHook(events: drumEvents, bpm: 120, to: drumURL))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: drumURL.path))
+
+        XCTAssertTrue(HookAnalyzer.renderLoopedHook(sourceURL: pianoURL, targetDuration: 12.0, to: loopURL))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: loopURL.path))
+    }
 }

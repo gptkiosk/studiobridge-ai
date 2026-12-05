@@ -241,41 +241,7 @@ struct SongView: View {
                     .font(.system(size: 11))
                     .foregroundColor(Theme.dim)
             } else if let hook = session.recordedHook {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(Theme.good)
-                    Text(hook.summary)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer()
-                    Button(action: { self.session.recordedHook = nil }) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text("Clear")
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundColor(Theme.dim)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Theme.surfaceWell))
-                        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Theme.accent.opacity(0.14))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .stroke(Theme.accentGold.opacity(0.45), lineWidth: 1)
-                )
+                recordedHookCard(hook)
             }
 
             if let err = hookRecorder.error {
@@ -293,6 +259,113 @@ struct SongView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(hookRecorder.isRecording ? Theme.recordRed.opacity(0.65) : Theme.stroke, lineWidth: 1)
         )
+    }
+
+    private func recordedHookCard(_ hook: RecordedHook) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.good)
+                Text(hook.summary)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer()
+                if hook.audioURL != nil {
+                    Button(action: { self.hookRecorder.togglePreview(url: hook.audioURL) }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: hookRecorder.isPreviewing ? "stop.fill" : "play.fill")
+                                .font(.system(size: 9.5))
+                            Text(hookRecorder.isPreviewing ? "Stop" : "Preview")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundColor(hookRecorder.isPreviewing ? Theme.inkOnAccent : Theme.accentGold)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(hookRecorder.isPreviewing ? Theme.accentGold : Theme.surfaceWell))
+                        .overlay(Capsule().stroke(Theme.accentGold.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Listen back to your exact recorded hook")
+                }
+                Button(action: {
+                    self.hookRecorder.stopPreview()
+                    self.session.recordedHook = nil
+                }) {
+                    HStack(spacing: 3) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("Clear")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .foregroundColor(Theme.dim)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.surfaceWell))
+                    .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+
+            HStack(spacing: 8) {
+                Text("Use hook as")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(Theme.dim)
+                hookModePicker(for: hook)
+                Spacer()
+                if hook.usageMode.includesActualAudio && hook.audioURL != nil {
+                    Button(action: { self.bridge.layerActualHookIfPresent(into: self.hub) }) {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.stack.3d.up.fill")
+                                .font(.system(size: 9.5))
+                            Text("Layer into Stems now")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundColor(Theme.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.surfaceWell))
+                        .overlay(Capsule().stroke(Theme.strokeStrong, lineWidth: 1))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                    .help("Add your actual recorded hook as a live stem layer on 2 Stems right now")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.accent.opacity(0.14))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Theme.accentGold.opacity(0.45), lineWidth: 1)
+        )
+    }
+
+    private func hookModePicker(for hook: RecordedHook) -> some View {
+        HStack(spacing: 4) {
+            ForEach(HookUsageMode.allCases) { mode in
+                let selected = hook.usageMode == mode
+                Button(action: {
+                    var updated = hook
+                    updated.usageMode = mode
+                    self.session.recordedHook = updated
+                }) {
+                    Text(mode.title)
+                        .font(.system(size: 10.5, weight: selected ? .bold : .medium))
+                        .foregroundColor(selected ? Theme.inkOnAccent : Theme.dim)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(selected ? Theme.accentGold : Theme.surfaceWell))
+                        .overlay(Capsule().stroke(selected ? Color.white.opacity(0.28) : Theme.stroke, lineWidth: 1))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
     }
 
     private var hasVisibleStatus: Bool {

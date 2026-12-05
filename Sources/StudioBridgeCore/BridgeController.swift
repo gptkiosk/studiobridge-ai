@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 
@@ -46,6 +47,7 @@ public final class BridgeController: ObservableObject {
     private let mapper: PadMapper
     private let configURL: URL?
     private var learned: [UInt8] = []
+    private weak var linkedSession: SongSession?
 
     /// - Parameter configURL: where changes are saved; nil keeps them in memory (used by tests).
     public init(config: AppConfig, configURL: URL? = AppConfig.defaultURL) {
@@ -146,7 +148,7 @@ public final class BridgeController: ObservableObject {
         onSplitRequested = { [weak splitter] file in
             splitter?.split(file)
         }
-        splitter.onStems = { [weak hub, weak splitter, weak teleprompter] files in
+        splitter.onStems = { [weak self, weak hub, weak splitter, weak teleprompter] files in
             guard let hub = hub else { return }
             defer {
                 // The vocal is now on its own, which is what the timing service needs.
@@ -167,6 +169,7 @@ public final class BridgeController: ObservableObject {
                 hub.setLayers(pick(["other", "guitar", "piano"]), slot: StemKind.backing.rawValue)
                 hub.setLayers(pick(["drums", "bass"]), slot: StemKind.rhythm.rawValue)
             }
+            self?.layerActualHookIfPresent(into: hub, referenceTrack: files.first)
         }
         splitter.onSettingsChanged = { [weak self] settings in
             guard let self = self, settings != self.config.splitter else { return }
@@ -225,13 +228,19 @@ public final class BridgeController: ObservableObject {
     /// Connects the songwriting screens: a new blueprint sets the tempo and key, pad 4 runs the
     /// teleprompter, and their settings are saved. Callbacks, not Combine, for the reason below.
     public func link(session: SongSession, teleprompter: Teleprompter, hub: AudioHub) {
+        linkedSession = session
         session.onBlueprint = { [weak self, weak hub] blueprint in
             hub?.setBPM(blueprint.bpm)
             self?.setKey(blueprint.key)
             hub?.setDrumKit(DrumKit.recommendedKit(for: blueprint).program)
         }
         session.onAudioGenerated = { [weak self, weak hub] file, _, thenSplit in
-            hub?.load(file, into: StemKind.backing.rawValue)
+            if let hub = hub {
+                hub.load(file, into: StemKind.backing.rawValue)
+                if !thenSplit {
+                    self?.layerActualHookIfPresent(into: hub, referenceTrack: file)
+                }
+            }
             if thenSplit { self?.onSplitRequested?(file) }
         }
         session.onSettingsChanged = { [weak self] settings in
@@ -271,6 +280,25 @@ public final class BridgeController: ObservableObject {
         }
         hub.onSettingsChanged = { [weak self] settings in
             self?.setDeck(settings)
+        }
+    }
+
+    /// If the current song includes an actual recorded hook (Actual Hook or Both mode),
+    /// loops it cleanly to match the song length and layers it non-destructively into the stem deck.
+    public func layerActualHookIfPresent(into hub: AudioHub, referenceTrack: URL? = nil) {
+        guard let active = linkedSession?.activeHookLayer else { return }
+        var targetDur: Double = 0
+        if let ref = referenceTrack, let file = try? AVAudioFile(forReading: ref) {
+            targetDur = Double(file.length) / max(1, file.processingFormat.sampleRate)
+        } else {
+            targetDur = hub.duration
+        }
+        let destName = active.url.deletingPathExtension().lastPathComponent + " (Loop).wav"
+        let loopURL = active.url.deletingLastPathComponent().appendingPathComponent(destName)
+        if targetDur > 4.0, HookAnalyzer.renderLoopedHook(sourceURL: active.url, targetDuration: targetDur, to: loopURL) {
+            hub.addLayer(loopURL, into: active.slot, muteExisting: false)
+        } else {
+            hub.addLayer(active.url, into: active.slot, muteExisting: false)
         }
     }
 

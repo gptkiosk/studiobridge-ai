@@ -43,6 +43,12 @@ public struct VibeBlueprint: Codable, Equatable {
     public var theme: String?
     /// Exact musical description of a musician-recorded instrument hook (piano, drums, or guitar), if provided.
     public var hookDescription: String?
+    /// Filename of the saved actual recorded hook WAV inside the song project folder, if kept.
+    public var hookAudioFile: String?
+    /// Instrument used to record the hook, if any.
+    public var hookInstrument: HookInstrument?
+    /// Whether to use hook notes as a prompt hint, layer the actual hook audio, or both.
+    public var hookUsageMode: HookUsageMode?
 
     public init(title: String, bpm: Int, key: MusicalKey, groove: String, chords: [Chord], sections: [Section], musicPrompt: String) {
         self.title = title

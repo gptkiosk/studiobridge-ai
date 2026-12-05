@@ -331,7 +331,7 @@ struct TokyoLofiBackdrop: View {
     @ObservedObject private var mood = ThemeMoodStore.shared
     @State private var clock: Double = 1.4
 
-    private let frameTimer = Timer.publish(every: 1.0 / 30.0, on: .main, in: .common).autoconnect()
+    private let frameTimer = Timer.publish(every: 1.0 / 18.0, on: .main, in: .common).autoconnect()
 
     private static let cachedImage: NSImage? = {
         if let url = Bundle.main.url(forResource: "TokyoLofiCafe", withExtension: "jpg"),
@@ -548,7 +548,7 @@ struct TokyoLofiBackdrop: View {
         }
         .onReceive(frameTimer) { _ in
             if self.mood.motionEnabled || self.mood.rainIntensity != .off {
-                self.clock += 1.0 / 30.0
+                self.clock += 1.0 / 18.0
             }
         }
     }
@@ -706,8 +706,8 @@ struct StatusText: View {
 // MARK: - Mutable Ambient Rain Sound Engine
 
 /// Synthesizes gentle lofi rainfall ambience (soft pink-filtered rain wash + subtle window droplets)
-/// using AVAudioEngine. Completely stopped when muted or when rainfall is Off so it uses 0% CPU
-/// and never distracts or interferes during recording or mixing.
+/// using AVAudioEngine. Completely stopped and silenced when muted, when rainfall is Off, or when
+/// volume reaches 0% so it uses 0% CPU and never distracts during recording or mixing.
 final class AmbientRainAudio {
     static let shared = AmbientRainAudio()
 
@@ -715,6 +715,7 @@ final class AmbientRainAudio {
     private var sourceNode: AVAudioSourceNode?
     private let stateLock = NSLock()
 
+    private var isMutedFlag = true
     private var targetGain: Float = 0
     private var dropRate: Float = 0.0005
     private var isRunning = false
@@ -722,7 +723,8 @@ final class AmbientRainAudio {
     private init() {}
 
     func update(intensity: RainIntensity, muted: Bool, volume: Float) {
-        let shouldPlay = !muted && intensity != .off && volume > 0.001
+        let clampedVol = min(max(volume, 0), 1)
+        let shouldPlay = !muted && intensity != .off && clampedVol > 0.005
         let intensityScale: Float
         let rate: Float
         switch intensity {
@@ -740,23 +742,29 @@ final class AmbientRainAudio {
             rate = 0.00085
         }
 
+        // Perceptual quadratic audio taper so volume slider feels natural from 0% to 100%.
+        let tapered = clampedVol * clampedVol
+
         stateLock.lock()
-        targetGain = shouldPlay ? (volume * 0.22 * intensityScale) : 0
+        isMutedFlag = !shouldPlay
+        targetGain = shouldPlay ? (tapered * 0.24 * intensityScale) : 0
         dropRate = rate
         stateLock.unlock()
 
         if shouldPlay {
-            startIfNeeded()
+            startIfNeeded(initialMixerVolume: tapered)
+            engine?.mainMixerNode.outputVolume = tapered
         } else {
             stop()
         }
     }
 
-    private func startIfNeeded() {
+    private func startIfNeeded(initialMixerVolume: Float) {
         guard !isRunning else { return }
         let engine = AVAudioEngine()
-        let format = engine.outputNode.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { return }
+        let hwRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+        let sampleRate = hwRate > 8000 ? hwRate : 44100.0
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else { return }
 
         // Self-contained render state (accessed solely on CoreAudio's real-time render thread)
         var rng: UInt64 = 0x517C_C1B7_2722_0A95
@@ -773,7 +781,8 @@ final class AmbientRainAudio {
         let node = AVAudioSourceNode(format: format) { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
             guard let self = self else { return noErr }
             lock.lock()
-            let goalGain = self.targetGain
+            let mutedNow = self.isMutedFlag
+            let goalGain = mutedNow ? 0 : self.targetGain
             let rate = self.dropRate
             lock.unlock()
 
@@ -781,8 +790,17 @@ final class AmbientRainAudio {
             let channelCount = abl.count
             guard channelCount > 0 else { return noErr }
 
+            if mutedNow && smoothGain < 0.0001 {
+                for ch in 0..<channelCount {
+                    if let ptr = abl[ch].mData?.assumingMemoryBound(to: Float.self) {
+                        for frame in 0..<Int(frameCount) { ptr[frame] = 0 }
+                    }
+                }
+                return noErr
+            }
+
             for frame in 0..<Int(frameCount) {
-                smoothGain += (goalGain - smoothGain) * 0.0015
+                smoothGain += (goalGain - smoothGain) * 0.008
 
                 // Fast xorshift64 white noise in [-1, 1]
                 rng ^= rng << 13
@@ -831,6 +849,7 @@ final class AmbientRainAudio {
 
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.mainMixerNode.outputVolume = initialMixerVolume
         do {
             try engine.start()
             self.engine = engine
@@ -838,15 +857,23 @@ final class AmbientRainAudio {
             self.isRunning = true
         } catch {
             engine.stop()
+            engine.reset()
         }
     }
 
     func stop() {
-        guard isRunning else { return }
+        stateLock.lock()
+        isMutedFlag = true
+        targetGain = 0
+        stateLock.unlock()
+
+        engine?.mainMixerNode.outputVolume = 0
+        engine?.pause()
         engine?.stop()
         if let node = sourceNode {
             engine?.detach(node)
         }
+        engine?.reset()
         engine = nil
         sourceNode = nil
         isRunning = false
