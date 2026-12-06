@@ -212,7 +212,58 @@ public enum VoiceToStem {
         return out
     }
 
-    // MARK: - Beatbox → Drums (Multi-band Adaptive Onset + Self-Calibrating Classifier)
+    // MARK: - Beatbox → Drums (Extra-Sensitive Multi-band Onset + Breath Rejection + Voice Calibration)
+
+    /// Optional 3-second personal voice calibration centroids for Kick ("Boom"), Snare ("Kah"), and Hi-Hat ("Tss").
+    public struct BeatboxVoiceProfile: Codable, Equatable {
+        public struct Centroid: Codable, Equatable {
+            public var lowRatio: Double
+            public var highRatio: Double
+            public var zcr: Double
+            public var brightness: Double
+
+            public init(lowRatio: Double, highRatio: Double, zcr: Double, brightness: Double) {
+                self.lowRatio = lowRatio
+                self.highRatio = highRatio
+                self.zcr = zcr
+                self.brightness = brightness
+            }
+        }
+
+        public var kick: Centroid?
+        public var snare: Centroid?
+        public var hat: Centroid?
+
+        public init(kick: Centroid? = nil, snare: Centroid? = nil, hat: Centroid? = nil) {
+            self.kick = kick
+            self.snare = snare
+            self.hat = hat
+        }
+
+        public var isComplete: Bool {
+            return kick != nil && snare != nil && hat != nil
+        }
+
+        private static let defaultsKey = "beatbox.voiceProfile.v1"
+
+        public static func loadSaved() -> BeatboxVoiceProfile {
+            guard let data = UserDefaults.standard.data(forKey: defaultsKey),
+                  let profile = try? JSONDecoder().decode(BeatboxVoiceProfile.self, from: data) else {
+                return BeatboxVoiceProfile()
+            }
+            return profile
+        }
+
+        public func save() {
+            if let data = try? JSONEncoder().encode(self) {
+                UserDefaults.standard.set(data, forKey: BeatboxVoiceProfile.defaultsKey)
+            }
+        }
+
+        public static func clearSaved() {
+            UserDefaults.standard.removeObject(forKey: defaultsKey)
+        }
+    }
 
     private struct HitFeatures {
         let startSample: Int
@@ -227,16 +278,80 @@ public enum VoiceToStem {
         let isTonal: Bool
     }
 
-    /// Detects vocal drum hits using multi-band log-compressed onset flux (so quiet "tss" hi-hats
-    /// are caught right alongside loud "boom" kicks) and self-calibrates across the take to map
-    /// each sound to the closest drum: Kick, Snare, Closed Hat, Open Hat, Clap, or Tom.
+    /// Extracts a personal calibration centroid from a short single-sound recording ("Boom", "Kah", or "Tss").
+    public static func calibrateVoiceSample(samples rawSamples: [Float], sampleRate: Double) -> BeatboxVoiceProfile.Centroid? {
+        let samples = prepareSamples(rawSamples, gain: 1.4)
+        let win = max(128, Int(sampleRate * 0.048))
+        guard samples.count >= win, sampleRate > 8000 else { return nil }
+
+        // Find the loudest 48 ms attack slice in the calibration clip
+        let hop = max(64, Int(sampleRate * 0.008))
+        var bestIdx = 0
+        var bestRMS: Float = 0
+        var i = 0
+        while i + win <= samples.count {
+            var r: Float = 0
+            samples.withUnsafeBufferPointer { p in
+                vDSP_rmsqv(p.baseAddress! + i, 1, &r, vDSP_Length(win))
+            }
+            if r > bestRMS {
+                bestRMS = r
+                bestIdx = i
+            }
+            i += hop
+        }
+        guard bestRMS > 0.006 else { return nil }
+
+        let dt = 1.0 / sampleRate
+        let lowAlpha = Float(dt / (1.0 / (2.0 * Double.pi * 240.0) + dt))
+        let highRC = 1.0 / (2.0 * Double.pi * 2600.0)
+        let highAlpha = Float(highRC / (highRC + dt))
+        var lowBand = [Float](repeating: 0, count: samples.count)
+        var highBand = [Float](repeating: 0, count: samples.count)
+        var lp: Float = 0
+        var hp: Float = 0
+        var prev: Float = samples[0]
+        for idx in 0..<samples.count {
+            let x = samples[idx]
+            lp = lp + lowAlpha * (x - lp)
+            hp = highAlpha * (hp + x - prev)
+            prev = x
+            lowBand[idx] = lp
+            highBand[idx] = hp
+        }
+
+        let feat = extractHitFeatures(
+            samples: samples,
+            lowBand: lowBand,
+            highBand: highBand,
+            start: bestIdx,
+            length: win,
+            sampleRate: sampleRate,
+            fullRMS: [bestRMS],
+            onsetFrame: 0,
+            hop: hop,
+            hitRMS: bestRMS
+        )
+        return BeatboxVoiceProfile.Centroid(
+            lowRatio: feat.lowRatio,
+            highRatio: feat.highRatio,
+            zcr: feat.zcr,
+            brightness: feat.brightness
+        )
+    }
+
+    /// Detects vocal drum hits using extra-sensitive multi-band log-compressed onset flux,
+    /// breath-swell rejection, exact Beat-1 alignment, and optional 3-voice / personal-voice calibration.
     public static func analyzeBeatbox(
         samples rawSamples: [Float],
         sampleRate: Double,
         bpm: Int,
         quantize: QuantizeGrid = .sixteenth,
-        sensitivity: Float = 0.65,
-        micBoost: Float = 1.0
+        sensitivity: Float = 0.72,
+        micBoost: Float = 1.0,
+        alignFirstHitToBeatOne: Bool = true,
+        threeVoiceMode: Bool = false,
+        voiceProfile: BeatboxVoiceProfile? = nil
     ) -> VoiceAnalysisResult {
         guard !rawSamples.isEmpty, sampleRate > 0 else { return VoiceAnalysisResult() }
         let samples = prepareSamples(rawSamples, gain: micBoost)
@@ -289,35 +404,35 @@ public enum VoiceToStem {
             fullRMS[i] = rFull
             if rFull > peakRMS { peakRMS = rFull }
             // Log compression lifts quiet sibilant hi-hats relative to booming kicks
-            logFull[i] = log1p(35.0 * rFull)
-            logLow[i] = log1p(35.0 * rLow)
-            logHigh[i] = log1p(55.0 * rHigh)
+            logFull[i] = log1p(38.0 * rFull)
+            logLow[i] = log1p(38.0 * rLow)
+            logHigh[i] = log1p(78.0 * rHigh)
         }
 
-        guard peakRMS > 0.004 else {
+        guard peakRMS > 0.003 else {
             return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
         }
 
-        // Multi-band positive onset flux (max of broadband, low-end, and boosted high-end flux)
+        // Multi-band positive onset flux (boosted high-end so soft "tss" hats always register)
         var flux = [Float](repeating: 0, count: frameCount)
         for i in 1..<frameCount {
             let df = max(0, logFull[i] - logFull[i - 1])
             let dl = max(0, logLow[i] - logLow[i - 1])
             let dh = max(0, logHigh[i] - logHigh[i - 1])
-            flux[i] = max(df, max(dl, dh * 1.15))
+            flux[i] = max(df, max(dl, dh * 1.38))
         }
 
         // Noise floor from the quietest 15% of frames, capped so continuous dense beatboxing isn't treated as noise
         let sortedRMS = fullRMS.sorted()
         let rawFloor = sortedRMS[min(sortedRMS.count - 1, Int(Double(sortedRMS.count) * 0.15))]
-        let noiseFloor = min(rawFloor, peakRMS * 0.10)
+        let noiseFloor = min(rawFloor, peakRMS * 0.09)
 
         // Sensitivity 0...1 controls how far above local average & noise floor an onset must rise
         let sens = min(max(sensitivity, 0), 1)
-        let localMult: Float = 2.6 - sens * 1.65        // 2.6x (strict) down to 0.95x (very sensitive)
-        let minFluxAbs: Float = 0.22 - sens * 0.18      // 0.22 down to 0.04
-        let minRMSAbs: Float = max(noiseFloor * (2.6 - sens * 1.4), 0.004)
-        let minGapFrames = max(1, Int(0.062 / (Double(hop) / sampleRate))) // 62 ms (catches 16th-note rolls)
+        let localMult: Float = 2.45 - sens * 1.60       // 2.45x (strict) down to 0.85x (extra sensitive)
+        let minFluxAbs: Float = 0.20 - sens * 0.165     // 0.20 down to 0.035
+        let minRMSAbs: Float = max(noiseFloor * (2.4 - sens * 1.3), 0.0028)
+        let minGapFrames = max(1, Int(0.058 / (Double(hop) / sampleRate))) // 58 ms (catches fast 16th-note hats)
         let localRadius = max(4, Int(0.18 / (Double(hop) / sampleRate)))   // ±180 ms local adaptive window
 
         var detectedFeatures: [HitFeatures] = []
@@ -341,7 +456,15 @@ public enum VoiceToStem {
             var localSum: Float = 0
             for k in lo...hi { localSum += flux[k] }
             let localMean = localSum / Float(hi - lo + 1)
-            guard flux[i] >= localMean * localMult + 0.02 else { continue }
+            guard flux[i] >= localMean * localMult + 0.015 else { continue }
+
+            // Breath-swell rejection: slow inhales have high energy already present 24-36ms before the peak
+            if i >= 6 {
+                let preAvg = (fullRMS[i - 4] + fullRMS[i - 5] + fullRMS[i - 6]) / 3.0
+                if preAvg > hitRMS * 0.72 && flux[i] < 0.28 {
+                    continue
+                }
+            }
 
             let startSample = i * hop
             let sliceLen = min(Int(sampleRate * 0.048), samples.count - startSample)
@@ -359,6 +482,16 @@ public enum VoiceToStem {
                 hop: hop,
                 hitRMS: hitRMS
             )
+
+            // Post-kick low-band refractory guard (95 ms): prevents "boom-uh" lip release double-kicks
+            // while still letting crisp 16th-note "tss" hi-hats trigger right after a kick.
+            if let prev = detectedFeatures.last,
+               (feat.time - prev.time) < 0.095,
+               prev.lowRatio > 0.34,
+               feat.lowRatio > 0.26 && feat.highRatio < 0.24 && feat.rms < prev.rms * 0.85 {
+                continue
+            }
+
             detectedFeatures.append(feat)
             lastHitFrame = i
         }
@@ -367,8 +500,9 @@ public enum VoiceToStem {
             return VoiceAnalysisResult(duration: totalSeconds, bars: barsFor(seconds: totalSeconds, bpm: bpm))
         }
 
-        // Self-calibrating classification across all hits in this take
-        let pads = classifyTakeHits(detectedFeatures)
+        // Self-calibrating classification (or personal calibrated voice centroids if available)
+        let activeProfile = voiceProfile ?? BeatboxVoiceProfile.loadSaved()
+        let pads = classifyTakeHits(detectedFeatures, threeVoiceMode: threeVoiceMode, profile: activeProfile.isComplete ? activeProfile : nil)
 
         // Normalize velocities cleanly (using 90th-percentile hit RMS so one pop doesn't make everything quiet)
         let sortedHitRMS = detectedFeatures.map { $0.rms }.sorted()
@@ -381,12 +515,16 @@ public enum VoiceToStem {
             hits.append(DrumHit(time: feat.time, pad: pads[idx], velocity: velocity))
         }
 
-        // Trim leading silence > 0.15s to nearest beat so the groove starts right on beat 1
-        if let firstTime = hits.first?.time, firstTime > 0.15 {
-            let beat = 60.0 / Double(max(bpm, 40))
-            let trim = floor(firstTime / beat) * beat
-            if trim > 0 {
-                hits = hits.map { DrumHit(time: max(0, $0.time - trim), pad: $0.pad, velocity: $0.velocity) }
+        // Exact Beat-1 (0.0s) alignment so leading silence never shifts the groove off the grid.
+        if let firstTime = hits.first?.time, firstTime > 0.02 {
+            if alignFirstHitToBeatOne {
+                hits = hits.map { DrumHit(time: max(0, $0.time - firstTime), pad: $0.pad, velocity: $0.velocity) }
+            } else if firstTime > 0.15 {
+                let beat = 60.0 / Double(max(bpm, 40))
+                let trim = floor(firstTime / beat) * beat
+                if trim > 0 {
+                    hits = hits.map { DrumHit(time: max(0, $0.time - trim), pad: $0.pad, velocity: $0.velocity) }
+                }
             }
         }
 
@@ -481,10 +619,35 @@ public enum VoiceToStem {
         )
     }
 
-    /// Classifies all hits in a take using both acoustic physics AND relative adaptation to the
-    /// singer's own voice range & mic EQ, so it stays graceful across different voices/microphones.
-    private static func classifyTakeHits(_ features: [HitFeatures]) -> [Int] {
+    /// Classifies all hits in a take using personal voice calibration (when present) or
+    /// take-relative acoustic adaptation (3-voice Kick/Snare/Hat mode or full 6-voice mode).
+    private static func classifyTakeHits(_ features: [HitFeatures],
+                                         threeVoiceMode: Bool = false,
+                                         profile: BeatboxVoiceProfile? = nil) -> [Int] {
         guard !features.isEmpty else { return [] }
+
+        // If the musician calibrated their own voice ("Boom", "Kah", "Tss"), use nearest-centroid matching.
+        if let p = profile, let k = p.kick, let s = p.snare, let h = p.hat {
+            func dist(_ f: HitFeatures, _ c: BeatboxVoiceProfile.Centroid) -> Double {
+                let dLow = (f.lowRatio - c.lowRatio) * 1.4
+                let dHigh = (f.highRatio - c.highRatio) * 1.4
+                let dZcr = (f.zcr - c.zcr) * 3.0
+                let dBright = (f.brightness - c.brightness) * 1.2
+                return dLow * dLow + dHigh * dHigh + dZcr * dZcr + dBright * dBright
+            }
+            return features.map { f in
+                let dk = dist(f, k)
+                let ds = dist(f, s)
+                let dh = dist(f, h)
+                if dh <= dk && dh <= ds {
+                    return (!threeVoiceMode && f.tailRatio > 0.36) ? 3 : 2
+                } else if dk <= ds {
+                    return 0
+                } else {
+                    return 1
+                }
+            }
+        }
 
         // Compute take-relative brightness & bass percentiles when there are multiple hits
         let sortedBright = features.map { $0.brightness }.sorted()
@@ -495,28 +658,29 @@ public enum VoiceToStem {
         let hasContrast = features.count >= 3 && brightSpan > 0.18
 
         return features.map { f in
-            // 1. Clearly crisp / sibilant high-frequency hit -> Closed Hat (2) or Open Hat (3)
-            let isHighAbsolute = f.zcr > 0.145 || f.highRatio > 0.36
-            let isHighRelative = hasContrast && (f.brightness > medianBright + brightSpan * 0.28) && (f.zcr > 0.095 || f.highRatio > 0.22)
+            // 1. Crisp / sibilant high-frequency hit -> Closed Hat (2) or Open Hat (3)
+            let isHighAbsolute = f.zcr > 0.145 || f.highRatio > 0.34
+            let isHighRelative = hasContrast && (f.brightness > medianBright + brightSpan * 0.25) && (f.zcr > 0.095 || f.highRatio > 0.20)
             if isHighAbsolute || isHighRelative {
-                return f.tailRatio > 0.34 ? 3 : 2
+                return (!threeVoiceMode && f.tailRatio > 0.34) ? 3 : 2
             }
 
             // 2. Deep low-end thump -> Kick (0)
-            let isLowAbsolute = f.lowRatio > 0.36 && f.zcr < 0.085
-            let isLowRelative = hasContrast && (f.lowRatio > medianLow + 0.14) && (f.brightness < medianBright - brightSpan * 0.12) && f.zcr < 0.10
+            let isLowAbsolute = f.lowRatio > 0.34 && f.zcr < 0.09
+            let isLowRelative = hasContrast && (f.lowRatio > medianLow + 0.12) && (f.brightness < medianBright - brightSpan * 0.10) && f.zcr < 0.105
             if isLowAbsolute || isLowRelative {
                 return 0
             }
 
-            // 3. Pitched resonant mid-low mouth drum ("dum", "bom") -> Mid Tom (5)
-            if f.isTonal && f.tailRatio > 0.22 && f.lowRatio > 0.16 && f.zcr < 0.09 {
-                return 5
-            }
-
-            // 4. Dry, sharp mid-high snap/pop -> Clap (8)
-            if f.highRatio > 0.20 && f.zcr > 0.10 && f.tailRatio < 0.18 {
-                return 8
+            if !threeVoiceMode {
+                // 3. Pitched resonant mid-low mouth drum ("dum", "bom") -> Mid Tom (5)
+                if f.isTonal && f.tailRatio > 0.22 && f.lowRatio > 0.16 && f.zcr < 0.09 {
+                    return 5
+                }
+                // 4. Dry, sharp mid-high snap/pop -> Clap (8)
+                if f.highRatio > 0.20 && f.zcr > 0.10 && f.tailRatio < 0.18 {
+                    return 8
+                }
             }
 
             // 5. Punchy mid-band burst ("kah", "pf", "pah") -> Snare (1)

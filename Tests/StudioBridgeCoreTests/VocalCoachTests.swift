@@ -57,9 +57,9 @@ final class SingingGuideTests: XCTestCase {
 
     func testSongwritingPromptsCarryCraftRulesSubjectAndStyleNotes() throws {
         XCTAssertTrue(Songwriter.system.contains("styleNotes"))
-        XCTAssertTrue(Songwriter.system.contains("Write in pictures"))
-        XCTAssertTrue(Songwriter.system.contains("Do not narrate or explain"))
-        XCTAssertTrue(Songwriter.lyricsSystem.contains("Lead with feeling, not plot"))
+        XCTAssertTrue(Songwriter.system.contains("Hit song structure"))
+        XCTAssertTrue(Songwriter.system.contains("STRICT AI-CLICHÉ BAN"))
+        XCTAssertTrue(Songwriter.lyricsSystem.contains("Hit song structure"))
         XCTAssertTrue(Songwriter.system.contains("Never quote"))
         XCTAssertTrue(Songwriter.lyricsSystem.contains("Never quote"))
         let prompt = Songwriter.userPrompt(title: "Dreams", artist: "Fleetwood Mac", genre: "Rock", year: "1977", theme: "  a night shift drive home ")

@@ -122,6 +122,14 @@ struct SongView: View {
                         placeholder: "What should your song be about? (optional)",
                         text: $session.theme
                     )
+                    StudioDropdown(
+                        selection: $session.lyricAngle,
+                        options: LyricStyleAngle.allCases.map {
+                            StudioDropdown.Option(value: $0, label: $0.title)
+                        }
+                    )
+                    .frame(width: 158)
+                    .help("Choose the hit-songwriting category / lyrical angle")
                     Button(action: {
                         self.session.createBlueprint()
                     }) {
@@ -169,7 +177,7 @@ struct SongView: View {
                         StudioSegmented.Item($0, $0.title, icon: $0.icon)
                     }
                 )
-                .frame(width: 246)
+                .frame(width: 334)
                 .disabled(hookRecorder.isRecording)
 
                 if hookRecorder.isRecording {
@@ -207,7 +215,7 @@ struct SongView: View {
                 Spacer()
 
                 if hookRecorder.isRecording {
-                    if hookRecorder.selectedInstrument == .guitar {
+                    if hookRecorder.selectedInstrument == .guitar || hookRecorder.selectedInstrument == .beatbox {
                         // Compact live guitar input meter
                         HStack(spacing: 5) {
                             Text("In")

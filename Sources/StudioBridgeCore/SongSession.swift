@@ -38,7 +38,9 @@ public final class SongSession: ObservableObject {
     @Published public var query = ""
     /// What the user wants the song to be about (optional).
     @Published public var theme = ""
-    /// Optional musician-recorded piano, drum, or guitar hook to seed the new song.
+    /// Lyrical songwriting category / angle (Auto, Storytelling, Catchy Hook, Heartbreak, etc.).
+    @Published public var lyricAngle: LyricStyleAngle = .auto
+    /// Optional musician-recorded piano, drum, guitar, or beatbox hook to seed the new song.
     @Published public var recordedHook: RecordedHook?
     @Published public private(set) var matches: [SongMatch] = []
     @Published public private(set) var selected: SongMatch?
@@ -314,7 +316,7 @@ public final class SongSession: ObservableObject {
             ? "Writing an original song built around your \(hook!.instrument.title.lowercased()) hook… this can take up to a minute."
             : "Writing an original song idea… this can take up to a minute.")
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
-        Songwriter.blueprint(for: song, theme: subject, hook: hook, model: model, apiKey: key, using: client) { [weak self] result in
+        Songwriter.blueprint(for: song, theme: subject, hook: hook, angle: lyricAngle, model: model, apiKey: key, using: client) { [weak self] result in
             guard let self = self, current == self.request else { return }
             switch result {
             case let .failure(error):
@@ -463,7 +465,7 @@ public final class SongSession: ObservableObject {
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         status = .working("Writing new lyrics…")
         OpenRouter.ask(model: model, system: Songwriter.lyricsSystem,
-                       user: Songwriter.lyricsPrompt(blueprint: blueprint, theme: subject),
+                       user: Songwriter.lyricsPrompt(blueprint: blueprint, theme: subject, angle: lyricAngle),
                        apiKey: key, using: client, read: { try VibeBlueprint.parseLyrics(reply: $0) }) { [weak self] result in
             guard let self = self, current == self.request else { return }
             switch result {

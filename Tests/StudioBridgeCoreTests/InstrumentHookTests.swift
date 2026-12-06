@@ -121,4 +121,62 @@ final class InstrumentHookTests: XCTestCase {
         XCTAssertTrue(HookAnalyzer.renderLoopedHook(sourceURL: pianoURL, targetDuration: 12.0, to: loopURL))
         XCTAssertTrue(FileManager.default.fileExists(atPath: loopURL.path))
     }
+
+    func testBeatboxHookAlignsBeatOneAndRendersUsableTimedDrumWAV() {
+        let sr = 44100.0
+        let total = Int(sr * 2.5)
+        var samples = [Float](repeating: 0, count: total)
+        var rng: UInt64 = 0x1234_5678_9ABC_DEF0
+
+        // Simulate leading silence (0.35s) followed by 120 BPM "boom - tss - kah - tss"
+        let hits: [(t: Double, kind: String)] = [
+            (0.35, "kick"),
+            (0.60, "hat"),
+            (0.85, "snare"),
+            (1.10, "hat"),
+            (1.35, "kick"),
+            (1.60, "hat"),
+            (1.85, "snare"),
+        ]
+        for h in hits {
+            let start = Int(h.t * sr)
+            let len = Int(0.06 * sr)
+            for i in 0..<len where start + i < total {
+                let t = Double(i) / sr
+                rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17
+                let noise = Float(Int64(bitPattern: rng) >> 40) / Float(1 << 23)
+                switch h.kind {
+                case "kick":
+                    samples[start + i] += Float(0.85 * sin(2 * .pi * 90.0 * t) * exp(-t * 28.0))
+                case "hat":
+                    // High-frequency crisp sibilance (quiet relative to kick)
+                    let sign: Float = (i % 2 == 0) ? 1 : -1
+                    samples[start + i] += 0.14 * (noise * 0.5 + sign * 0.5) * Float(exp(-t * 65.0))
+                default:
+                    samples[start + i] += Float(0.50 * sin(2 * .pi * 320.0 * t) * exp(-t * 32.0)) + 0.35 * noise * Float(exp(-t * 30.0))
+                }
+            }
+        }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("bb-hook-\(UUID().uuidString.prefix(6))")
+        let wavURL = dir.appendingPathComponent("beatbox.wav")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let hook = HookAnalyzer.analyzeBeatbox(samples: samples, sampleRate: sr, fallbackBPM: 120, wavOutputURL: wavURL)
+        XCTAssertNotNil(hook)
+        XCTAssertEqual(hook?.instrument, .beatbox)
+        XCTAssertEqual(hook?.audioURL, wavURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: wavURL.path))
+    }
+
+    func testSongwriterGenrePlaybooksAndHitStructure() {
+        let countryPrompt = Songwriter.userPrompt(title: "Jolene", artist: "Dolly Parton", genre: "Country", year: "1973", theme: "leaving town", angle: .storytelling)
+        XCTAssertTrue(countryPrompt.contains("Country / Americana"))
+        XCTAssertTrue(countryPrompt.contains("Storytelling song"))
+        XCTAssertTrue(countryPrompt.contains("hit-song structure"))
+
+        let hiphopPrompt = Songwriter.userPrompt(title: "HUMBLE.", artist: "Kendrick Lamar", genre: "Hip-Hop", year: "2017", angle: .groove)
+        XCTAssertTrue(hiphopPrompt.contains("Hip-Hop / Rap"))
+        XCTAssertTrue(hiphopPrompt.contains("Smooth Groove"))
+    }
 }

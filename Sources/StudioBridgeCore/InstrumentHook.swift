@@ -8,6 +8,7 @@ public enum HookInstrument: String, CaseIterable, Identifiable, Codable {
     case piano
     case drums
     case guitar
+    case beatbox
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum HookInstrument: String, CaseIterable, Identifiable, Codable {
         case .piano: return "Piano"
         case .drums: return "Drums"
         case .guitar: return "Guitar"
+        case .beatbox: return "Beatbox"
         }
     }
 
@@ -24,6 +26,7 @@ public enum HookInstrument: String, CaseIterable, Identifiable, Codable {
         case .piano: return "pianokeys"
         case .drums: return "circle.grid.3x3.fill"
         case .guitar: return "guitars"
+        case .beatbox: return "mic.fill"
         }
     }
 
@@ -32,13 +35,14 @@ public enum HookInstrument: String, CaseIterable, Identifiable, Codable {
         case .piano: return "Play a short riff or chord progression on your Yamaha P-125, then click Stop."
         case .drums: return "Tap a beat on your Maschine pads, then click Stop."
         case .guitar: return "Play a short riff on your guitar (Yamaha mixer Port 3 / mic), then click Stop."
+        case .beatbox: return "Beatbox a steady groove (\"boom – tss – kah – tss\") into your mic, then click Stop."
         }
     }
 
     /// Which AudioHub stem row receives this hook when layered directly into the song.
     public var stemSlot: Int {
         switch self {
-        case .drums: return StemKind.rhythm.rawValue
+        case .drums, .beatbox: return StemKind.rhythm.rawValue
         case .piano, .guitar: return StemKind.backing.rawValue
         }
     }
@@ -291,6 +295,96 @@ public enum HookAnalyzer {
             summary: summary,
             promptDescription: prompt,
             audioURL: audioURL,
+            usageMode: usageMode
+        )
+    }
+
+    // MARK: - Beatbox Audio Hook Analysis (Extra-Sensitive 3-Voice Timed Groove)
+
+    /// Analyzes a beatbox recording using extra-sensitive high-band onset detection, breath-swell
+    /// rejection, exact Beat-1 alignment, 3-voice Kick/Snare/Hat separation (or personal voice
+    /// calibration), and tight 16th-note quantization — rendering a usable, bar-locked drum WAV.
+    public static func analyzeBeatbox(samples: [Float],
+                                      sampleRate: Double,
+                                      fallbackBPM: Int = 100,
+                                      wavOutputURL: URL? = nil,
+                                      usageMode: HookUsageMode = .both) -> RecordedHook? {
+        guard samples.count >= 4096, sampleRate > 8000 else { return nil }
+
+        // First pass unquantized to detect exact onset times & estimate the musician's performed BPM
+        let rawPass = VoiceToStem.analyzeBeatbox(
+            samples: samples,
+            sampleRate: sampleRate,
+            bpm: fallbackBPM,
+            quantize: .off,
+            sensitivity: 0.78,
+            micBoost: 1.35,
+            alignFirstHitToBeatOne: true,
+            threeVoiceMode: true
+        )
+        guard !rawPass.drumHits.isEmpty else { return nil }
+
+        // Prefer kick+snare pulse spacing for tempo estimation when available
+        let anchorTimes = rawPass.drumHits.filter { $0.pad == 0 || $0.pad == 1 }.map { $0.time }
+        let bpm = estimateBPM(from: anchorTimes.count >= 3 ? anchorTimes : rawPass.drumHits.map { $0.time }, fallback: fallbackBPM)
+
+        // Second pass quantized tightly to 16th notes at the detected BPM
+        let tight = VoiceToStem.analyzeBeatbox(
+            samples: samples,
+            sampleRate: sampleRate,
+            bpm: bpm,
+            quantize: .sixteenth,
+            sensitivity: 0.78,
+            micBoost: 1.35,
+            alignFirstHitToBeatOne: true,
+            threeVoiceMode: true
+        )
+        guard !tight.drumHits.isEmpty else { return nil }
+
+        var renderedURL: URL? = nil
+        if let outURL = wavOutputURL {
+            let events = tight.drumHits.map { (time: $0.time, pad: $0.pad, velocity: $0.velocity) }
+            if renderDrumHook(events: events, bpm: bpm, to: outURL) {
+                renderedURL = outURL
+            }
+        }
+
+        let stepSeconds = 60.0 / Double(bpm) / 4.0
+        var voiceSteps: [String: Set<Int>] = [:]
+        var orderedVoices: [String] = []
+        for hit in tight.drumHits {
+            let name = drumName(forPad: hit.pad)
+            let step = (Int((hit.time / max(0.03, stepSeconds)).rounded()) % 16) + 1
+            if voiceSteps[name] == nil {
+                orderedVoices.append(name)
+                voiceSteps[name] = []
+            }
+            voiceSteps[name]?.insert(step)
+        }
+        var tokens: [String] = []
+        for voice in orderedVoices {
+            let steps = (voiceSteps[voice] ?? []).sorted().map { String($0) }.joined(separator: ",")
+            tokens.append("\(voice) on \(steps)")
+        }
+
+        let shortGroove = tokens.prefix(3).joined(separator: " · ")
+        let summary = "Beatbox hook · ~\(bpm) BPM · \(shortGroove)"
+        let prompt = """
+        Exact musician-recorded Beatbox drum groove (approx. \(bpm) BPM, 16-step pattern, \(tight.drumHits.count) hits): \
+        \(tokens.joined(separator: "; ")). \
+        Build the song directly around this exact drum pocket and tempo (\(bpm) BPM), locking the bass and chords \
+        to these exact kick/snare/hi-hat accents.
+        """
+
+        return RecordedHook(
+            instrument: .beatbox,
+            bpm: bpm,
+            key: nil,
+            tokens: tokens,
+            durationSeconds: tight.duration,
+            summary: summary,
+            promptDescription: prompt,
+            audioURL: renderedURL,
             usageMode: usageMode
         )
     }
@@ -726,8 +820,8 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
             }
             startTicker()
 
-        case .guitar:
-            startGuitarCapture(deviceID: hub.resolvedInputDeviceID)
+        case .guitar, .beatbox:
+            startAudioCapture(deviceID: hub.resolvedInputDeviceID)
         }
     }
 
@@ -770,11 +864,11 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
                 error = "No drum hits were heard. Tap a few pads on your Maschine and try again."
             }
 
-        case .guitar:
+        case .guitar, .beatbox:
             _ = meter.stopWriting()
             meter.stop()
             if let url = guitarFileURL {
-                analyzeGuitarFile(at: url)
+                analyzeCapturedAudio(at: url, isBeatbox: selectedInstrument == .beatbox)
                 try? FileManager.default.removeItem(at: url)
                 guitarFileURL = nil
             }
@@ -786,7 +880,7 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
         timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self = self, self.isRecording, let start = self.startDate else { return }
             self.elapsedSeconds = Date().timeIntervalSince(start)
-            if self.selectedInstrument == .guitar {
+            if self.selectedInstrument == .guitar || self.selectedInstrument == .beatbox {
                 let peaks = self.meter.takePeaks()
                 self.inputLevel = min(1, max(peaks.left, peaks.right) * 2.5)
             }
@@ -796,16 +890,16 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
         }
     }
 
-    private func startGuitarCapture(deviceID: AudioDeviceID?) {
+    private func startAudioCapture(deviceID: AudioDeviceID?) {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized:
-            beginGuitarMeter(deviceID: deviceID)
+            beginAudioMeter(deviceID: deviceID)
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     if granted {
-                        self.beginGuitarMeter(deviceID: deviceID)
+                        self.beginAudioMeter(deviceID: deviceID)
                     } else {
                         self.error = "Microphone access is off. Allow StudioBridge AI in System Settings → Privacy & Security → Microphone."
                     }
@@ -816,16 +910,16 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
         }
     }
 
-    private func beginGuitarMeter(deviceID: AudioDeviceID?) {
+    private func beginAudioMeter(deviceID: AudioDeviceID?) {
         do {
             try meter.start(deviceID: deviceID)
             guard let format = meter.format else {
                 meter.stop()
-                error = "The guitar/mixer audio input did not report a format."
+                error = "The audio input did not report a format."
                 return
             }
             let url = FileManager.default.temporaryDirectory
-                .appendingPathComponent("studiobridge-guitar-raw-\(UUID().uuidString.prefix(6)).wav")
+                .appendingPathComponent("studiobridge-audio-raw-\(UUID().uuidString.prefix(6)).wav")
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             guitarFileURL = url
             meter.startWriting(to: file)
@@ -834,25 +928,27 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
             startTicker()
         } catch {
             meter.stop()
-            self.error = "Could not start guitar capture: \(error.localizedDescription)"
+            self.error = "Could not start audio capture: \(error.localizedDescription)"
         }
     }
 
-    private func analyzeGuitarFile(at url: URL) {
+    private func analyzeCapturedAudio(at url: URL, isBeatbox: Bool) {
         do {
             let file = try AVAudioFile(forReading: url)
             let format = file.processingFormat
             let frameCount = AVAudioFrameCount(file.length)
             guard frameCount >= 4096,
                   let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else {
-                error = "Guitar take was too short. Pluck a short riff and click Stop."
+                error = isBeatbox
+                    ? "Beatbox take was too short. Beatbox a 1–2 bar groove and click Stop."
+                    : "Guitar take was too short. Pluck a short riff and click Stop."
                 return
             }
             try file.read(into: buffer)
             let n = Int(buffer.frameLength)
             let channels = Int(format.channelCount)
             guard let floatData = buffer.floatChannelData, channels > 0 else {
-                error = "Could not read guitar audio samples."
+                error = "Could not read audio samples."
                 return
             }
             var mono = [Float](repeating: 0, count: n)
@@ -872,7 +968,16 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
                     for i in 0..<n { mono[i] = 0.5 * (floatData[0][i] + floatData[1][i]) }
                 }
             }
-            if var hook = HookAnalyzer.analyzeGuitar(samples: mono, sampleRate: format.sampleRate, fallbackBPM: fallbackBPM) {
+            if isBeatbox {
+                let wavURL = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("studiobridge-hook-beatbox-\(UUID().uuidString.prefix(6)).wav")
+                if let hook = HookAnalyzer.analyzeBeatbox(samples: mono, sampleRate: format.sampleRate, fallbackBPM: fallbackBPM, wavOutputURL: wavURL) {
+                    capturedCount = hook.tokens.count
+                    completion?(hook)
+                } else {
+                    error = "No clear drum hits were heard. Try sharp \"boom – tss – kah – tss\" sounds closer to the mic."
+                }
+            } else if var hook = HookAnalyzer.analyzeGuitar(samples: mono, sampleRate: format.sampleRate, fallbackBPM: fallbackBPM) {
                 let cleanURL = FileManager.default.temporaryDirectory
                     .appendingPathComponent("studiobridge-hook-guitar-\(UUID().uuidString.prefix(6)).wav")
                 if HookAnalyzer.saveTrimmedGuitarHook(samples: mono, sampleRate: format.sampleRate, bpm: hook.bpm, to: cleanURL) {
@@ -884,7 +989,7 @@ public final class HookRecorder: NSObject, ObservableObject, AVAudioPlayerDelega
                 error = "No clear guitar notes were detected. Pluck a bit stronger on your guitar and try again."
             }
         } catch {
-            self.error = "Could not analyze guitar hook: \(error.localizedDescription)"
+            self.error = "Could not analyze hook audio: \(error.localizedDescription)"
         }
     }
 }

@@ -12,7 +12,7 @@ public enum OpenRouter {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "model": model,
-            "temperature": 0.9,
+            "temperature": 0.85,
             // Generous, because some models spend part of this on private reasoning before answering.
             "max_tokens": 6000,
             "messages": [
@@ -81,35 +81,71 @@ extension OpenRouter {
     }
 }
 
-/// Builds the "Inspired By" request and reads the answer.
+/// Songwriting category / lyrical angle selector so songs match proven popular song archetypes.
+public enum LyricStyleAngle: String, CaseIterable, Identifiable, Codable {
+    case auto
+    case storytelling
+    case catchyHook
+    case heartbreak
+    case feelGood
+    case groove
+    case anthem
+    case rawAcoustic
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .auto: return "Auto (match genre)"
+        case .storytelling: return "Storytelling"
+        case .catchyHook: return "Catchy Pop Hook"
+        case .heartbreak: return "Heartbreak / Honest"
+        case .feelGood: return "Feel-Good / Party"
+        case .groove: return "Groove / Confident"
+        case .anthem: return "Anthem / Driving"
+        case .rawAcoustic: return "Raw / Acoustic"
+        }
+    }
+
+    public var direction: String {
+        switch self {
+        case .auto:
+            return "Match the most natural hit-song category for the genre (storytelling, catchy hook, groove, anthem, or honest confession)."
+        case .storytelling:
+            return "Storytelling song: clear narrative arc across Verse 1 (setup with real people/places/moments) -> Chorus (memorable payoff or twist) -> Verse 2 (how things changed) -> Bridge (turning point) -> Final Chorus."
+        case .catchyHook:
+            return "Catchy Pop Hit: ultra-singable conversational lines, rhythmic repetition, tight 4-line verses, tension-building Pre-Chorus, and an instant earworm Chorus hook that repeats the title cleanly."
+        case .heartbreak:
+            return "Honest Heartbreak / Confession: raw, relatable first-person speech, specific real memories (a car ride, a missed text, a jacket left behind), and a chorus that hits straight in the chest."
+        case .feelGood:
+            return "Feel-Good / Party Anthem: upbeat, fun, weekend/celebration energy, call-and-response lines, bounce in the phrasing, and a big sing-along chorus."
+        case .groove:
+            return "Smooth Groove / Confident R&B-Funk: pocket-driven phrasing, effortless swagger or late-night flirtation, internal rhymes, and a silky repeating chorus refrain."
+        case .anthem:
+            return "Driving Anthem: bold, direct, momentum-building verses that explode into a huge shout-along chorus and a soaring bridge breakdown."
+        case .rawAcoustic:
+            return "Raw Singer-Songwriter / Acoustic: plainspoken human truth, intimate conversational phrasing, zero fluff or melodrama, and a timeless refrain."
+        }
+    }
+}
+
+/// Builds the "Inspired By" request using hit-song structure playbooks and genre-authentic lyric craft.
 public enum Songwriter {
-    /// How the lyrics must be written. Shared by the first draft and by "write new lyrics".
+    /// Hit-song structure & lyric craft modeled on real chart-tested songwriting playbooks.
     static let lyricCraft = """
-    How to write the lyrics:
-    - Lead with feeling, not plot. Choose the one mood the song lives in (the user's subject, if \
-    given, is where that mood comes from) and make every line deepen it. The listener should feel \
-    it before they understand it.
-    - Write in pictures. Each line should put something in front of the listener's senses: light, \
-    colour, weather, texture, a sound, a smell, a small physical detail, a movement of the body. \
-    Prefer one striking image to a sentence of explanation.
-    - Do not narrate or explain. No "then", "because", "so I", no step-by-step account of events, no \
-    lines whose job is to make the story make sense. Leave gaps; let images sit next to each other \
-    and imply the rest. Fragments are welcome; lines need not be full sentences.
-    - Use metaphor and comparison freely, and let one or two images return and change through the \
-    song so it feels like one world.
-    - Say the feeling sideways. Never name it flatly ("I feel sad", "I miss you so much"); show what \
-    it does to the room, the body, the sky.
-    - Avoid worn-out images such as "heart on fire", "chasing dreams", "neon lights", "broken wings", \
-    "we will rise", "against the world" and "dancing in the rain". Find fresh ones.
-    - Use the vocabulary, attitude and level of slang that the reference's genre really uses.
-    - Build the chorus around one short, memorable hook line that contains the title and is sung at \
-    least twice. The chorus is the feeling at full strength, in the simplest words of the song.
-    - Shape the emotion, not the storyline: verses are close and quiet in detail, the pre-chorus \
-    lifts, the chorus opens wide, the bridge shows the feeling from a new angle.
-    - Make it sound good sung: open vowels on long notes, internal rhyme and repeated sounds, one \
-    rhyme scheme per section, and similar syllable counts in matching lines.
-    - Give these sections in order: Verse 1 (6 to 8 lines), Pre-Chorus (2 to 4), Chorus (4 to 6), \
-    Verse 2 (6 to 8), Bridge (4).
+    Hit song structure & lyric craft playbook:
+    - Follow a proven hit song structure suited to the genre (default: Verse 1 -> Pre-Chorus -> Chorus -> Verse 2 -> Pre-Chorus -> Chorus -> Bridge -> Final Chorus; Country/Folk may use Verse 1 -> Chorus -> Verse 2 -> Chorus -> Bridge -> Final Chorus; Hip-Hop may lead with Chorus -> Verse 1 -> Chorus -> Verse 2 -> Bridge -> Final Chorus).
+    - Write like real human speech that sounds natural sung out loud — conversational, direct, rhythmic, and memorable. Never write pretentious or abstract poetry.
+    - Give each section a clear job:
+      * Verse 1: ground the listener immediately in a real situation, person, or moment (concrete everyday life, dialogue, actions, memories). Keep verses 4 to 8 lines with tight prosody.
+      * Pre-Chorus (when used): 2 to 4 shorter, rising lines that build unmistakable anticipation into the chorus.
+      * Chorus: the emotional & melodic centerpiece — 4 to 6 lines built around ONE sticky, singable hook line containing the title (repeated cleanly so anyone can sing it after one listen). Direct emotion is welcome and powerful here.
+      * Verse 2: advance the story or raise the stakes with the EXACT same rhythm and syllable count as Verse 1 so the vocal melody repeats seamlessly.
+      * Bridge: 4 lines that flip the perspective, reveal a twist, or shift the rhythmic cadence before the Final Chorus lands hardest.
+      * Final Chorus: bring the hook home with full payoff (can add a crisp 1-2 line tag/outro).
+    - Prosody & singability: match syllable counts and stressed beats across corresponding lines; use clean, natural rhyme schemes (ABAB, AABB, ABCB, or internal rhymes for R&B/Hip-Hop); favor open vowels on held notes.
+    - STRICT AI-CLICHÉ BAN (NEVER use these unless the user's topic explicitly asks for them):
+      No lamps, lanterns, paper lanterns, streetlamps, porch lights, flickering bulbs, amber glow, golden glow, neon lights, shadows on the wall, static, echoes in the dark, whispers in the wind, ghosts in the hallway, concrete jungle, heart on fire, chasing dreams, broken wings, we will rise, against the world, or dancing in the rain.
     """
 
     static let copyRules = """
@@ -119,33 +155,59 @@ public enum Songwriter {
     - Do not name the reference song, its artist or any other real artist in the title, lyrics or musicPrompt.
     """
 
-    static let system = """
-    You are an experienced songwriter working with a beginner musician. You are given a reference \
-    song by title, artist and genre. Write a brand-new, original song that a fan of the reference \
-    would recognise as belonging to the same genre, era and mood.
+    /// Returns a genre-authentic hit songwriting & structure playbook matched to the reference genre/title.
+    public static func genrePlaybook(for genre: String, title: String = "") -> String {
+        let lower = (genre + " " + title).lowercased()
+        if lower.contains("country") || lower.contains("americana") || lower.contains("bluegrass") {
+            return "Genre Playbook (Country / Americana): Classic Nashville hit craft — plainspoken storytelling, real everyday places and moments, relatable characters, conversational humor or heart, and a clever title hook/turn in the chorus. Structure: Verse 1 -> Chorus -> Verse 2 -> Chorus -> Bridge -> Final Chorus."
+        }
+        if lower.contains("hip") || lower.contains("rap") || lower.contains("trap") || lower.contains("drill") {
+            return "Genre Playbook (Hip-Hop / Rap): Tight rhythmic cadence, multisyllabic and internal rhymes, sharp punchlines, vivid real-world specifics, and an instantly quotable 4-line hook. Structure: Chorus -> Verse 1 (8 lines) -> Chorus -> Verse 2 (8 lines) -> Bridge -> Final Chorus."
+        }
+        if lower.contains("r&b") || lower.contains("rnb") || lower.contains("soul") || lower.contains("funk") || lower.contains("motown") {
+            return "Genre Playbook (R&B / Soul / Funk): Pocket-driven, smooth conversational phrasing, intimate warmth or confident groove, natural vocal run space, and a sticky repeating chorus refrain. Structure: Verse 1 -> Pre-Chorus -> Chorus -> Verse 2 -> Pre-Chorus -> Chorus -> Bridge -> Final Chorus."
+        }
+        if lower.contains("rock") || lower.contains("punk") || lower.contains("metal") || lower.contains("grunge") || lower.contains("alt") {
+            return "Genre Playbook (Rock / Alt): Direct attitude, gritty concrete scenes, strong rhythmic stress, tension in the verse/pre-chorus, and a huge shout-along chorus. Structure: Verse 1 -> Pre-Chorus -> Chorus -> Verse 2 -> Chorus -> Bridge -> Final Chorus."
+        }
+        if lower.contains("blues") || lower.contains("jazz") || lower.contains("folk") || lower.contains("acoustic") {
+            return "Genre Playbook (Blues / Jazz / Folk): Plainspoken human truth, wit, timeless conversational storytelling, call-and-response or classic refrain feel. Structure: Verse 1 -> Chorus -> Verse 2 -> Chorus -> Bridge -> Final Chorus."
+        }
+        if lower.contains("electronic") || lower.contains("edm") || lower.contains("house") || lower.contains("dance") || lower.contains("disco") {
+            return "Genre Playbook (Dance / Electronic / Pop): Crisp, concise, high-energy lines, hypnotic pre-chorus build, and an explosive, chantable chorus hook built for the drop. Structure: Verse 1 -> Pre-Chorus -> Chorus -> Verse 2 -> Pre-Chorus -> Chorus -> Bridge -> Final Chorus."
+        }
+        return "Genre Playbook (Modern Pop / Contemporary Hit): Direct, conversational everyday speech, relatable real-life moments, tight 4-to-6-line verses with matching syllable cadence, a lifting Pre-Chorus, an instant earworm Chorus hook repeating the title, a contrasting Bridge, and a big Final Chorus."
+    }
 
-    Work in this order. First, in "styleNotes", describe in three to five sentences how songs like \
-    the reference are written: the mood they create and how, the kind of imagery and vocabulary, \
-    point of view, line length and rhyme habits, how the chorus hook works, and the groove. \
-    Describe style only. Then write the song so that it follows those notes.
+    static let system = """
+    You are a hit songwriter and producer working with a musician. You write brand-new, original, \
+    radio-ready songs that belong naturally to the requested genre, era, and mood using proven hit \
+    song structures and authentic everyday lyrics.
+
+    Work in this order. First, in "styleNotes", describe in three to five sentences how hit songs in \
+    this genre are structured and written: the section arc, vocal cadence, rhyme habits, conversational \
+    tone, chorus hook style, and groove. Describe style only. Then write the song so that it follows \
+    those notes.
 
     \(copyRules)
 
     \(lyricCraft)
 
-    Keep the chords playable by a beginner on piano.
+    Keep the chords playable by a beginner on piano, and make sure the "musicPrompt" explicitly \
+    describes the hit song arrangement dynamics (intro, tight verse groove, lifting pre-chorus, \
+    wide energetic chorus, contrasting bridge, big final chorus, clean ending).
 
     Answer with one JSON object and nothing else, in exactly this shape and field order:
     {
-      "styleNotes": "how songs like the reference are written",
-      "title": "an original working title, used as the chorus hook",
+      "styleNotes": "how hit songs in this genre are structured and written",
+      "title": "an original, catchy working title used as the chorus hook",
       "bpm": 96,
       "keyRoot": "A",
       "scale": "minor",
       "groove": "one or two sentences on rhythm, feel and instruments",
       "chords": [{"symbol": "Am7", "notes": [57, 60, 64, 67], "beats": 4}],
       "sections": [{"name": "Verse 1", "lines": ["first line", "second line"]}],
-      "musicPrompt": "a one-paragraph description for an instrumental backing-track generator"
+      "musicPrompt": "a one-paragraph production brief for the backing-track generator including dynamic song structure"
     }
 
     "keyRoot" is a note name such as C, F# or Bb. "scale" is one of: major, minor, dorian, mixolydian, \
@@ -155,9 +217,9 @@ public enum Songwriter {
 
     /// For rewriting the words of an existing song idea without touching its music.
     static let lyricsSystem = """
-    You are an experienced songwriter. You are given a reference song (as a style reference only), \
-    notes on its style, and the tempo, key and title of a new original song. Write a complete new \
-    set of lyrics for the new song.
+    You are a hit songwriter. You are given a reference song (as a style reference only), \
+    notes on its style, a genre playbook, and the tempo, key and title of a new original song. \
+    Write a complete new set of radio-ready lyrics with full hit-song structure.
 
     \(copyRules)
 
@@ -168,7 +230,7 @@ public enum Songwriter {
     """
 
     public static func userPrompt(title: String, artist: String, genre: String, year: String, theme: String = "",
-                                  hook: RecordedHook? = nil) -> String {
+                                  hook: RecordedHook? = nil, angle: LyricStyleAngle = .auto) -> String {
         var lines: [String] = []
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cleanTitle.isEmpty {
@@ -176,37 +238,41 @@ public enum Songwriter {
             if !genre.isEmpty { lines.append("Genre: \(genre).") }
             if !year.isEmpty { lines.append("Released: \(year).") }
         } else {
-            lines.append("No reference song was given — write an original song shaped directly by the musician's recorded hook below.")
+            lines.append("No reference song was given — write an original hit song shaped directly by the musician's recorded hook below.")
         }
+        lines.append(genrePlaybook(for: genre, title: cleanTitle))
+        lines.append("Lyric Category / Angle: \(angle.direction)")
         if let hook = hook {
             if hook.usageMode.includesNotesPrompt {
                 lines.append("Musician's recorded instrument hook (MUST be the core hook of the song): \(hook.promptDescription)")
                 lines.append("Keep the song's bpm near \(hook.bpm) BPM" + (hook.key.map { " and in the key of \($0.title)" } ?? "") + ", and feature this exact hook prominently in the chords, groove, and musicPrompt.")
             } else {
-                // Actual Hook mode: lock tempo & key and leave musical space for the musician's actual recorded stem.
                 lines.append("The musician will layer their own recorded \(hook.instrument.title) hook directly into the mix.")
                 lines.append("Lock the song's tempo to \(hook.bpm) BPM" + (hook.key.map { " and key to \($0.title)" } ?? "") + ", and leave clean musical pocket for their \(hook.instrument.title.lowercased()) hook.")
             }
         }
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         if !subject.isEmpty { lines.append("What the new song should be about: \(subject)") }
-        lines.append("Write the original song as JSON.")
+        lines.append("Write the original song as JSON with full hit-song structure.")
         return lines.joined(separator: "\n")
     }
 
-    public static func lyricsPrompt(blueprint: VibeBlueprint, theme: String) -> String {
+    public static func lyricsPrompt(blueprint: VibeBlueprint, theme: String, angle: LyricStyleAngle = .auto) -> String {
         var lines: [String] = []
         if let reference = blueprint.reference, !reference.isEmpty { lines.append("Reference song (style only): \(reference).") }
         if let notes = blueprint.styleNotes, !notes.isEmpty { lines.append("Style notes: \(notes)") }
+        lines.append(genrePlaybook(for: blueprint.reference ?? "", title: blueprint.title))
+        lines.append("Lyric Category / Angle: \(angle.direction)")
         lines.append("New song title: \(blueprint.title). Tempo: \(blueprint.bpm) BPM. Key: \(blueprint.key.title).")
         if !blueprint.groove.isEmpty { lines.append("Groove: \(blueprint.groove)") }
         let subject = theme.trimmingCharacters(in: .whitespacesAndNewlines)
         if !subject.isEmpty { lines.append("What the song should be about: \(subject)") }
-        lines.append("Write the new lyrics as JSON.")
+        lines.append("Write the new hit-structure lyrics as JSON.")
         return lines.joined(separator: "\n")
     }
 
     public static func blueprint(for song: SongMatch?, theme: String = "", hook: RecordedHook? = nil,
+                                 angle: LyricStyleAngle = .auto,
                                  model: String, apiKey: String, using client: HTTPClient,
                                  completion: @escaping (Result<VibeBlueprint, Error>) -> Void) {
         let prompt = userPrompt(
@@ -215,7 +281,8 @@ public enum Songwriter {
             genre: song?.genre ?? "",
             year: song?.year ?? "",
             theme: theme,
-            hook: hook
+            hook: hook,
+            angle: angle
         )
         OpenRouter.ask(model: model, system: system, user: prompt, apiKey: apiKey, using: client,
                        read: { try VibeBlueprint.parse(reply: $0) }, completion: completion)

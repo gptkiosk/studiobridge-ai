@@ -65,9 +65,9 @@ public enum MusicGenerator {
         case .clip:
             parts.append("Make a short instrumental loop with no vocals of any kind.")
         case .instrumental:
-            parts.append("Make a complete instrumental song with an intro, verses, choruses, a bridge and an ending. No vocals of any kind, so that a singer can perform over it.")
+            parts.append("Make a complete radio-ready instrumental hit song with clear dynamic arrangement: tight intro, grooved Verse 1, lifting Pre-Chorus, wide high-energy Chorus, Verse 2, Chorus, contrasting Bridge breakdown, big Final Chorus payoff, and clean ending. No vocals of any kind, so that a singer can perform over it.")
         case .song:
-            parts.append("Make a complete song with clear sung lead vocals. Sing exactly these lyrics, following the section labels:")
+            parts.append("Make a complete radio-ready song with clear, expressive sung lead vocals and dynamic hit-song arrangement (tight verses, lifting pre-chorus, wide anthemic chorus, contrasting bridge, big final chorus). Sing exactly these lyrics, following the section labels:")
             parts.append(lyrics.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return parts.joined(separator: "\n")
