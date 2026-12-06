@@ -179,4 +179,16 @@ final class InstrumentHookTests: XCTestCase {
         XCTAssertTrue(hiphopPrompt.contains("Hip-Hop / Rap"))
         XCTAssertTrue(hiphopPrompt.contains("Smooth Groove"))
     }
+
+    func testBridgeControllerCapturesUnmappedMaschineBankNotesForDrumHook() {
+        let bridge = BridgeController(config: AppConfig(), configURL: nil)
+        var captured: [Int] = []
+        bridge.onHookPadHit = { pad, _ in captured.append(pad) }
+        // Simulate Maschine pads on an alternate octave/bank (notes 60, 61, 12) outside default 36...51
+        bridge.handle(.noteOn(channel: 1, note: 60, velocity: 100), from: .pads)
+        bridge.handle(.noteOn(channel: 1, note: 61, velocity: 100), from: .pads)
+        bridge.handle(.noteOn(channel: 1, note: 12, velocity: 100), from: .pads)
+        XCTAssertEqual(captured.count, 3)
+        XCTAssertTrue(captured.allSatisfy { $0 >= 0 && $0 < 16 })
+    }
 }

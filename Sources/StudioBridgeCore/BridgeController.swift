@@ -319,18 +319,20 @@ public final class BridgeController: ObservableObject {
         case let (.pads, .noteOn(_, note, velocity)):
             if learningPad != nil {
                 learn(note)
-            } else if drumMode {
-                if let index = mapper.padIndex(forNote: note) {
-                    pressedPads.insert(index)
-                    onDrumHit?(index, velocity)
-                    onHookPadHit?(index, velocity)
-                }
+            } else if drumMode || onHookPadHit != nil {
+                // Fall back to modulo-16 bank mapping so Maschine pads on any group/octave (C-2, C1, C3, etc.)
+                // always trigger and get captured even if not explicitly learned.
+                let index = mapper.padIndex(forNote: note) ?? ((((Int(note) - 36) % 16) + 16) % 16)
+                pressedPads.insert(index)
+                onDrumHit?(index, velocity)
+                onHookPadHit?(index, velocity)
             } else if let index = mapper.padIndex(forNote: note) {
                 pressedPads.insert(index)
                 applyState(for: config.padActions[index])
             }
         case let (.pads, .noteOff(_, note, _)):
-            if let index = mapper.padIndex(forNote: note) { pressedPads.remove(index) }
+            let index = mapper.padIndex(forNote: note) ?? ((((Int(note) - 36) % 16) + 16) % 16)
+            pressedPads.remove(index)
         default:
             break
         }

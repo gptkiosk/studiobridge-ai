@@ -248,6 +248,9 @@ struct SongView: View {
                 Text(hookRecorder.selectedInstrument.promptHint)
                     .font(.system(size: 11))
                     .foregroundColor(Theme.dim)
+                if hookRecorder.selectedInstrument == .drums {
+                    quickHookDrumPads
+                }
             } else if let hook = session.recordedHook {
                 recordedHookCard(hook)
             }
@@ -352,6 +355,24 @@ struct SongView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(Theme.accentGold.opacity(0.45), lineWidth: 1)
         )
+    }
+
+    private var quickHookDrumPads: some View {
+        let pads: [(Int, String)] = [(0, "Kick"), (1, "Snare"), (2, "Hi-Hat"), (3, "Open Hat"), (4, "Clap"), (5, "Tom")]
+        return HStack(spacing: 6) {
+            ForEach(pads, id: \.0) { item in
+                Button(action: { self.bridge.tapPad(item.0) }) {
+                    Text(item.1)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Theme.surfaceRaised))
+                        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.accentGold.opacity(0.35), lineWidth: 1))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
     }
 
     private func hookModePicker(for hook: RecordedHook) -> some View {
