@@ -118,6 +118,7 @@ public final class SplitterSession: ObservableObject {
     private let root: URL
     private let archiveRoot: URL?
     private var run = 0
+    private var currentSource: URL?
 
     public init(settings: SplitterSettings = SplitterSettings(), client: HTTPClient = URLSessionHTTPClient(timeout: 1800),
                 secrets: SecretStore = KeychainStore(), root: URL = ProjectStore.defaultRoot,
@@ -201,6 +202,7 @@ public final class SplitterSession: ObservableObject {
         }
         run += 1
         let current = run
+        currentSource = source
         let wantParts = everyInstrument
         status = .working("Splitting \(source.lastPathComponent)… about a minute for a full song.")
         client.send(request) { [weak self] result in
@@ -234,7 +236,20 @@ public final class SplitterSession: ObservableObject {
         guard current == run else { return }
         guard index < wanted.count else {
             let stems = wanted.filter { !$0.isPart }.map { $0.file }
-            parts = wanted.filter { $0.isPart }.map { $0.file }
+            let fetchedParts = wanted.filter { $0.isPart }.map { $0.file }
+            let sourceURL = currentSource
+            if let sourceURL = sourceURL {
+                // Restore full original master quality by folding Demucs's lost high-frequency
+                // residual back into Backing (and into Other when separate instrument parts exist).
+                if let backingIdx = stems.firstIndex(where: { $0.deletingPathExtension().lastPathComponent.lowercased() == "backing" }) {
+                    StemQuality.restoreMasterQuality(original: sourceURL, stems: stems, targetIndex: backingIdx)
+                }
+                if !fetchedParts.isEmpty,
+                   let otherIdx = fetchedParts.firstIndex(where: { $0.deletingPathExtension().lastPathComponent.lowercased() == "other" }) {
+                    StemQuality.restoreMasterQuality(original: sourceURL, stems: fetchedParts, targetIndex: otherIdx)
+                }
+            }
+            parts = fetchedParts
             archiveStems(stems: stems, parts: parts)
             status = .done(parts.isEmpty ? "Split into backing, rhythm and vocals." : "Split into three deck parts and \(parts.count) instruments.")
             onStems?(stems)

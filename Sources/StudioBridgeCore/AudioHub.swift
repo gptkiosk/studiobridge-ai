@@ -511,7 +511,13 @@ public final class AudioHub: ObservableObject {
     private func applyGains() {
         let gains = DeckMath.gains(stems: stems, mode: mode)
         for (index, player) in players.enumerated() {
-            player.volume = gains[index]
+            // When a row has individual instrument layers active, mute the row's single mixed
+            // player so it can never double-play or comb-filter on top of the layers.
+            if index < AudioHub.audioSlots && !layerPlayers[index].isEmpty {
+                player.volume = 0
+            } else {
+                player.volume = gains[index]
+            }
         }
         for slot in 0..<AudioHub.audioSlots {
             for (index, player) in layerPlayers[slot].enumerated() {

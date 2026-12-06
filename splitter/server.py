@@ -43,7 +43,7 @@ SPLIT_TIMEOUT = 30 * 60                 # seconds
 ALIGN_MODEL = os.environ.get("SPLITTER_ALIGN_MODEL", "small")   # "base" misses whole verses of sung vocals
 ALIGN_SCRIPT = Path(__file__).resolve().parent / "align.py"
 STEMS = ("backing", "rhythm", "vocals")
-MODELS = {4: ("htdemucs", ("vocals", "drums", "bass", "other")),
+MODELS = {4: ("htdemucs_ft", ("vocals", "drums", "bass", "other")),
           6: ("htdemucs_6s", ("vocals", "drums", "bass", "guitar", "piano", "other"))}
 
 busy = threading.Lock()
@@ -67,16 +67,16 @@ def mix(inputs, output: Path):
     command = ["ffmpeg", "-loglevel", "error", "-y"]
     for item in inputs:
         command += ["-i", str(item)]
-    command += ["-filter_complex", "amix=inputs=%d:normalize=0" % len(inputs), str(output)]
+    command += ["-filter_complex", "amix=inputs=%d:normalize=0" % len(inputs), "-c:a", "pcm_f32le", str(output)]
     subprocess.run(command, check=True, timeout=300, stderr=subprocess.PIPE)
 
 
 def split(job: Path, source: Path, detail: int):
-    """Runs Demucs, keeps each instrument as a part, and mixes the deck's three stems."""
+    """Runs Demucs in 32-bit float, keeps each instrument as a part, and mixes the deck's three stems."""
     model, names = MODELS[detail]
     out = job / "out"
     subprocess.run(
-        [PYTHON, "-m", "demucs", "-n", model, "-d", "cpu", "-o", str(out), str(source)],
+        [PYTHON, "-m", "demucs", "-n", model, "-d", "cpu", "--float32", "--clip-mode", "none", "-o", str(out), str(source)],
         check=True, timeout=SPLIT_TIMEOUT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
     )
     parts = job / "parts"
