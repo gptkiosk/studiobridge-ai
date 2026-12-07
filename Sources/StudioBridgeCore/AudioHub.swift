@@ -445,7 +445,9 @@ public final class AudioHub: ObservableObject {
     }
 
     private func updateDuration() {
-        let allFiles = audioFiles.compactMap { $0 } + layerFiles.joined() + extraFiles
+        // Array(...) keeps this an [AVAudioFile] + [AVAudioFile] chain; Swift 6.1
+        // (the CI toolchain) cannot type-check it with a bare joined() in the middle.
+        let allFiles = audioFiles.compactMap { $0 } + Array(layerFiles.joined()) + extraFiles
         duration = allFiles.map { Double($0.length) / $0.processingFormat.sampleRate }.max() ?? 0
         if clock.position > duration { clock.position = 0 }
     }
