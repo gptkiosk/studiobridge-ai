@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "09:00"
+      timezone: "America/New_York"
+  - package-ecosystem: "pip"
+    directory: "/splitter"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "09:00"
+      timezone: "America/New_York"
+    # torch and torchaudio are pinned together on purpose (see
+    # splitter/requirements.txt); do not propose bumps for them.
+    ignore:
+      - dependency-name: "torch"
+      - dependency-name: "torchaudio"
