@@ -18,8 +18,9 @@ updates:
       timezone: "America/New_York"
     cooldown:
       default-days: 7
-    # torch and torchaudio are pinned together on purpose (see
+    # torch, torchaudio and demucs are pinned together on purpose (see
     # splitter/requirements.txt); do not propose bumps for them.
     ignore:
       - dependency-name: "torch"
       - dependency-name: "torchaudio"
+      - dependency-name: "demucs"
