@@ -588,7 +588,7 @@ private struct AppFooter: View {
         VStack(spacing: 5) {
             StudioDivider()
             VStack(spacing: 2) {
-                Text("© 2026 StudioBridge AI · Bamcio LLC")
+                Text("© 2026 StudioBridge AI · Bamcio Ventures LLC")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundColor(Theme.dim)
                 Text("v\(AppFooter.version) · local · build \(AppFooter.commit)")
