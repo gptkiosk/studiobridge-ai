@@ -191,4 +191,39 @@ final class InstrumentHookTests: XCTestCase {
         XCTAssertEqual(captured.count, 3)
         XCTAssertTrue(captured.allSatisfy { $0 >= 0 && $0 < 16 })
     }
+
+    func testQuantizeAndPolishBeatSnapsOffGridHitsAndBuildsUsableBeatboxGroove() {
+        // Off-grid sloppy beatbox hits at 120 BPM (16th = 0.125s, bar = 2.0s) with NO hi-hats detected
+        let sloppy: [(time: Double, pad: Int, velocity: UInt8)] = [
+            (0.00, 0, 110), // Kick near step 0
+            (0.47, 1, 102), // Snare slightly early near step 4 (0.50s)
+            (1.04, 0, 108), // Kick slightly late near step 8 (1.00s)
+            (1.48, 1, 100), // Snare near step 12 (1.50s)
+        ]
+        let polished = HookAnalyzer.quantizeAndPolishBeat(events: sloppy, bpm: 120, isBeatbox: true)
+        XCTAssertEqual(polished.bars, 1, "1-bar beat should not pad a dead-air 2nd bar")
+        // Verify Kick on 0 & 8, Snare on 4 & 12, AND automatic 8th-note closed hi-hat groove added
+        let kicks = polished.events.filter { $0.pad == 0 }
+        let snares = polished.events.filter { $0.pad == 1 }
+        let hats = polished.events.filter { $0.pad == 2 }
+        XCTAssertEqual(kicks.count, 2)
+        XCTAssertEqual(snares.count, 2)
+        XCTAssertEqual(hats.count, 8, "Sparse beatbox should receive a subtle 8th-note hi-hat pocket")
+        // Verify snapped timing is on exact 16th-note grid (0.0, 0.5, 1.0, 1.5s)
+        XCTAssertEqual(snares[0].time, 0.50, accuracy: 0.001)
+        XCTAssertEqual(kicks[1].time, 1.00, accuracy: 0.001)
+    }
+
+    func testQuantizePianoEventsLocksChordClustersToGrid() {
+        // Sloppy Am chord + F chord at 120 BPM (bar = 2.0s, 16th = 0.125s)
+        let sloppy: [(time: Double, note: UInt8, velocity: UInt8)] = [
+            (0.00, 57, 90), (0.02, 60, 88), (0.04, 64, 85),
+            (0.48, 53, 92), (0.50, 57, 90), (0.52, 60, 88),
+        ]
+        let q = HookAnalyzer.quantizePianoEvents(events: sloppy, bpm: 120)
+        XCTAssertEqual(q.bars, 1)
+        // All 3 notes of the first chord snap to 0.0s, all 3 notes of the second chord snap to 0.5s
+        XCTAssertEqual(q.events.filter { abs($0.time - 0.0) < 0.001 }.count, 3)
+        XCTAssertEqual(q.events.filter { abs($0.time - 0.5) < 0.001 }.count, 3)
+    }
 }

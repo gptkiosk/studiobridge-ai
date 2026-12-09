@@ -317,8 +317,8 @@ public enum HookAnalyzer {
             sampleRate: sampleRate,
             bpm: fallbackBPM,
             quantize: .off,
-            sensitivity: 0.78,
-            micBoost: 1.35,
+            sensitivity: 0.80,
+            micBoost: 1.40,
             alignFirstHitToBeatOne: true,
             threeVoiceMode: true
         )
@@ -334,17 +334,21 @@ public enum HookAnalyzer {
             sampleRate: sampleRate,
             bpm: bpm,
             quantize: .sixteenth,
-            sensitivity: 0.78,
-            micBoost: 1.35,
+            sensitivity: 0.80,
+            micBoost: 1.40,
             alignFirstHitToBeatOne: true,
             threeVoiceMode: true
         )
         guard !tight.drumHits.isEmpty else { return nil }
 
+        // Polish into a tight, gapless 1- or 2-bar quantized studio beat (no trailing dead air)
+        let rawEvents = tight.drumHits.map { (time: $0.time, pad: $0.pad, velocity: $0.velocity) }
+        let polished = quantizeAndPolishBeat(events: rawEvents, bpm: bpm, isBeatbox: true)
+        guard !polished.events.isEmpty else { return nil }
+
         var renderedURL: URL? = nil
         if let outURL = wavOutputURL {
-            let events = tight.drumHits.map { (time: $0.time, pad: $0.pad, velocity: $0.velocity) }
-            if renderDrumHook(events: events, bpm: bpm, to: outURL) {
+            if renderDrumHook(events: polished.events, bpm: bpm, exactBars: polished.bars, to: outURL) {
                 renderedURL = outURL
             }
         }
@@ -352,7 +356,7 @@ public enum HookAnalyzer {
         let stepSeconds = 60.0 / Double(bpm) / 4.0
         var voiceSteps: [String: Set<Int>] = [:]
         var orderedVoices: [String] = []
-        for hit in tight.drumHits {
+        for hit in polished.events {
             let name = drumName(forPad: hit.pad)
             let step = (Int((hit.time / max(0.03, stepSeconds)).rounded()) % 16) + 1
             if voiceSteps[name] == nil {
@@ -367,10 +371,13 @@ public enum HookAnalyzer {
             tokens.append("\(voice) on \(steps)")
         }
 
+        let barSec = (60.0 / Double(bpm)) * 4.0
+        let loopDuration = Double(polished.bars) * barSec
         let shortGroove = tokens.prefix(3).joined(separator: " · ")
-        let summary = "Beatbox hook · ~\(bpm) BPM · \(shortGroove)"
+        let barLabel = polished.bars == 1 ? "1-bar beat" : "\(polished.bars)-bar beat"
+        let summary = "Beatbox hook · \(bpm) BPM · \(barLabel) (quantized) · \(shortGroove)"
         let prompt = """
-        Exact musician-recorded Beatbox drum groove (approx. \(bpm) BPM, 16-step pattern, \(tight.drumHits.count) hits): \
+        Exact musician-recorded Beatbox drum groove (\(bpm) BPM, quantized \(barLabel), 16-step pattern, \(polished.events.count) hits): \
         \(tokens.joined(separator: "; ")). \
         Build the song directly around this exact drum pocket and tempo (\(bpm) BPM), locking the bass and chords \
         to these exact kick/snare/hi-hat accents.
@@ -381,7 +388,7 @@ public enum HookAnalyzer {
             bpm: bpm,
             key: nil,
             tokens: tokens,
-            durationSeconds: tight.duration,
+            durationSeconds: loopDuration,
             summary: summary,
             promptDescription: prompt,
             audioURL: renderedURL,
@@ -389,37 +396,184 @@ public enum HookAnalyzer {
         )
     }
 
+    // MARK: - Quantization & Usable Beat Builder
+
+    /// Quantizes drum or beatbox hits cleanly onto a 16th-note grid, snaps the loop length to a
+    /// musical bar count (1, 2, or 4 bars with zero trailing dead air), deduplicates double hits,
+    /// and (for beatbox) ensures a solid musical pocket (downbeat anchor + gentle hi-hat groove
+    /// if none were detected) so the rendered WAV is immediately usable as a real studio beat.
+    public static func quantizeAndPolishBeat(
+        events: [(time: Double, pad: Int, velocity: UInt8)],
+        bpm: Int,
+        isBeatbox: Bool
+    ) -> (events: [(time: Double, pad: Int, velocity: UInt8)], bars: Int) {
+        let sorted = events.sorted { $0.time < $1.time }
+        guard let first = sorted.first, let last = sorted.last else { return ([], 1) }
+
+        let safeBPM = max(60, min(180, bpm))
+        let stepSec = 60.0 / Double(safeBPM) / 4.0 // 16th-note step
+        let barSec = stepSec * 16.0
+        let span = max(0, last.time - first.time)
+
+        // Choose tight musical bar count without padding almost-empty trailing bars:
+        // <= 1.35 bars -> 1 bar; <= 2.60 bars -> 2 bars; else 4 bars.
+        let bars: Int
+        if span <= barSec * 1.35 {
+            bars = 1
+        } else if span <= barSec * 2.60 {
+            bars = 2
+        } else {
+            bars = 4
+        }
+        let totalSteps = bars * 16
+
+        // Snap every hit to its nearest 16th-note step (wrapped cleanly into the loop if slightly past end)
+        struct StepKey: Hashable {
+            let step: Int
+            let pad: Int
+        }
+        var grid: [StepKey: UInt8] = [:]
+        for ev in sorted {
+            let rawStep = Int(((ev.time - first.time) / stepSec).rounded())
+            let step = ((rawStep % totalSteps) + totalSteps) % totalSteps
+            let key = StepKey(step: step, pad: ev.pad)
+            if let existing = grid[key] {
+                grid[key] = max(existing, ev.velocity)
+            } else {
+                grid[key] = ev.velocity
+            }
+        }
+
+        // If a multi-bar loop has an empty trailing bar (e.g. musician stopped partway through bar 2),
+        // copy bar 1's pocket into any empty bar so the loop never drops into dead silence.
+        if bars > 1 {
+            let bar1Hits = grid.filter { $0.key.step < 16 }
+            for b in 1..<bars {
+                let start = b * 16
+                let end = start + 16
+                let hasHitsInBar = grid.keys.contains { $0.step >= start && $0.step < end }
+                if !hasHitsInBar {
+                    for (k, vel) in bar1Hits {
+                        grid[StepKey(step: start + k.step, pad: k.pad)] = vel
+                    }
+                }
+            }
+        }
+
+        // Beatbox groove polish: keep every user-performed hit while ensuring a tight, usable beat.
+        if isBeatbox {
+            // Ensure beat 1 of each bar has a solid Kick anchor if no kick exists in that bar.
+            for b in 0..<bars {
+                let start = b * 16
+                let end = start + 16
+                let hasKick = grid.keys.contains { $0.pad == 0 && $0.step >= start && $0.step < end }
+                if !hasKick {
+                    grid[StepKey(step: start, pad: 0)] = 108
+                }
+            }
+            // If the user beatboxed kicks/snares without enough hi-hats to carry the groove,
+            // layer a subtle, pocket-tight 8th-note closed hi-hat pulse so it sounds like a complete beat.
+            let hatCount = grid.keys.filter { $0.pad == 2 || $0.pad == 3 }.count
+            if hatCount < bars * 2 {
+                for b in 0..<bars {
+                    for eighth in 0..<8 {
+                        let step = b * 16 + eighth * 2
+                        let key = StepKey(step: step, pad: 2)
+                        if grid[key] == nil {
+                            // Subtle groove accents on downbeats, softer on offbeats
+                            grid[key] = (eighth % 2 == 0) ? 78 : 62
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtle musical swing (12 ms on off-beat 16ths) keeps quantized beats feeling alive, not robotic.
+        let swingOffset = stepSec * 0.08
+        let result: [(time: Double, pad: Int, velocity: UInt8)] = grid.map { key, vel in
+            let swing = (key.step % 2 == 1) ? swingOffset : 0
+            return (time: Double(key.step) * stepSec + swing, pad: key.pad, velocity: vel)
+        }.sorted { lhs, rhs in
+            if abs(lhs.time - rhs.time) > 0.0001 { return lhs.time < rhs.time }
+            return lhs.pad < rhs.pad
+        }
+        return (result, bars)
+    }
+
+    /// Quantizes piano MIDI events cleanly onto a 16th-note grid (locking chord clusters onto the
+    /// exact same step) and snaps to a clean 1-, 2-, or 4-bar loop with no trailing dead air.
+    public static func quantizePianoEvents(
+        events: [(time: Double, note: UInt8, velocity: UInt8)],
+        bpm: Int
+    ) -> (events: [(time: Double, note: UInt8, velocity: UInt8)], bars: Int) {
+        let sorted = events.sorted { $0.time < $1.time }
+        guard let first = sorted.first, let last = sorted.last else { return ([], 1) }
+
+        let safeBPM = max(60, min(180, bpm))
+        let stepSec = 60.0 / Double(safeBPM) / 4.0
+        let barSec = stepSec * 16.0
+        let span = max(0, last.time - first.time)
+
+        let bars: Int
+        if span <= barSec * 1.35 {
+            bars = 1
+        } else if span <= barSec * 2.60 {
+            bars = 2
+        } else {
+            bars = 4
+        }
+        let totalSteps = bars * 16
+
+        // Cluster notes played within 65 ms so chords stay tightly aligned on the exact same step
+        var clusters: [(time: Double, notes: [(note: UInt8, velocity: UInt8)])] = []
+        for ev in sorted {
+            if let lastCluster = clusters.last, ev.time - lastCluster.time <= 0.065 {
+                clusters[clusters.count - 1].notes.append((ev.note, ev.velocity))
+            } else {
+                clusters.append((ev.time, [(ev.note, ev.velocity)]))
+            }
+        }
+
+        var quantized: [(time: Double, note: UInt8, velocity: UInt8)] = []
+        for cluster in clusters {
+            let rawStep = Int(((cluster.time - first.time) / stepSec).rounded())
+            let step = min(totalSteps - 1, max(0, rawStep))
+            let snappedTime = Double(step) * stepSec
+            for item in cluster.notes {
+                quantized.append((time: snappedTime, note: item.note, velocity: item.velocity))
+            }
+        }
+        return (quantized, bars)
+    }
+
     // MARK: - Actual Hook Audio Rendering & Looping
 
-    /// Renders a recorded Piano MIDI hook to a warm stereo Rhodes electric-piano WAV file.
+    /// Renders a recorded Piano MIDI hook (quantized to the 16th-note grid) to a warm stereo Rhodes WAV file.
     @discardableResult
     public static func renderPianoHook(events: [(time: Double, note: UInt8, velocity: UInt8)],
                                        bpm: Int,
                                        to url: URL) -> Bool {
-        let sorted = events.sorted { $0.time < $1.time }
-        guard let first = sorted.first, let last = sorted.last else { return false }
+        let quantized = quantizePianoEvents(events: events, bpm: bpm)
+        guard !quantized.events.isEmpty else { return false }
 
         let sampleRate = 44100.0
-        let rawSpan = max(0.5, last.time - first.time + 0.65)
         let beatSec = 60.0 / Double(max(60, min(180, bpm)))
         let barSec = beatSec * 4.0
-        let bars = max(1, Int(ceil(rawSpan / barSec)))
-        let totalSec = Double(bars) * barSec
+        let totalSec = Double(quantized.bars) * barSec
         let totalFrames = Int(totalSec * sampleRate)
         guard totalFrames > 0 else { return false }
 
         var left = [Float](repeating: 0, count: totalFrames)
         var right = [Float](repeating: 0, count: totalFrames)
 
-        for ev in sorted {
-            let startFrame = max(0, Int((ev.time - first.time) * sampleRate))
+        for ev in quantized.events {
+            let startFrame = max(0, Int(ev.time * sampleRate))
             let noteDur = min(1.8, max(0.35, beatSec * 1.4))
             let noteFrames = min(totalFrames - startFrame, Int(noteDur * sampleRate))
             guard noteFrames > 16 else { continue }
 
             let freq = 440.0 * pow(2.0, (Double(ev.note) - 69.0) / 12.0)
             let vel = Float(max(35, Int(ev.velocity))) / 127.0 * 0.28
-            // Gentle stereo spread by pitch (lower slightly left, higher slightly right)
             let pan = Float(min(max((Double(ev.note) - 48.0) / 36.0, 0.15), 0.85))
             let gainL = vel * cos(pan * .pi * 0.5)
             let gainR = vel * sin(pan * .pi * 0.5)
@@ -442,20 +596,24 @@ public enum HookAnalyzer {
         return writeStereoWAV(left: left, right: right, sampleRate: sampleRate, to: url)
     }
 
-    /// Renders a recorded Drum Pad MIDI hook to a crisp stereo WAV file aligned to whole bars.
+    /// Renders a quantized Drum Pad or Beatbox hook to a punchy, studio-grade stereo WAV aligned to exact bars.
     @discardableResult
     public static func renderDrumHook(events: [(time: Double, pad: Int, velocity: UInt8)],
                                       bpm: Int,
+                                      exactBars: Int? = nil,
                                       to url: URL) -> Bool {
-        let sorted = events.sorted { $0.time < $1.time }
-        guard let first = sorted.first, let last = sorted.last else { return false }
+        let prepared: (events: [(time: Double, pad: Int, velocity: UInt8)], bars: Int)
+        if let bars = exactBars {
+            prepared = (events, max(1, bars))
+        } else {
+            prepared = quantizeAndPolishBeat(events: events, bpm: bpm, isBeatbox: false)
+        }
+        guard !prepared.events.isEmpty else { return false }
 
         let sampleRate = 44100.0
-        let rawSpan = max(0.5, last.time - first.time + 0.35)
         let beatSec = 60.0 / Double(max(60, min(180, bpm)))
         let barSec = beatSec * 4.0
-        let bars = max(1, Int(ceil(rawSpan / barSec)))
-        let totalSec = Double(bars) * barSec
+        let totalSec = Double(prepared.bars) * barSec
         let totalFrames = Int(totalSec * sampleRate)
         guard totalFrames > 0 else { return false }
 
@@ -463,45 +621,74 @@ public enum HookAnalyzer {
         var right = [Float](repeating: 0, count: totalFrames)
         var rng: UInt64 = 0x9E37_79B9_7F4A_7C15
 
-        for ev in sorted {
-            let startFrame = max(0, Int((ev.time - first.time) * sampleRate))
-            let vel = Float(max(40, Int(ev.velocity))) / 127.0
+        for ev in prepared.events {
+            let startFrame = max(0, Int(ev.time * sampleRate))
+            let vel = Float(max(42, Int(ev.velocity))) / 127.0
             let voice = ev.pad % 8
-            let dur: Double = (voice == 2) ? 0.08 : (voice == 3 ? 0.28 : 0.32)
+            let dur: Double = (voice == 2) ? 0.075 : (voice == 3 ? 0.30 : 0.34)
             let frames = min(totalFrames - startFrame, Int(dur * sampleRate))
             guard frames > 16 else { continue }
 
+            // Subtle stereo width (hats slightly right, snare centered, kick dead center, toms panned)
+            let panL: Float
+            let panR: Float
+            switch voice {
+            case 2, 3: panL = 0.88; panR = 1.05
+            case 4:    panL = 1.04; panR = 0.92
+            case 5:    panL = 1.06; panR = 0.86
+            case 6:    panL = 0.86; panR = 1.06
+            default:   panL = 1.0;  panR = 1.0
+            }
+
+            var prevNoise: Float = 0
+            var phase: Double = 0
             for i in 0..<frames {
                 let t = Double(i) / sampleRate
                 rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17
                 let noise = Float(Int64(bitPattern: rng) >> 40) / Float(1 << 23)
+                let hpNoise = noise - prevNoise * 0.82
+                prevNoise = noise
+
                 let s: Float
                 switch voice {
-                case 0: // Kick
-                    let f = 52.0 + 110.0 * exp(-t * 36.0)
-                    s = Float(sin(2.0 * .pi * f * t) * exp(-t * 9.5)) * 0.9
-                case 1: // Snare
-                    let body = Float(sin(2.0 * .pi * 185.0 * t) * exp(-t * 20.0)) * 0.45
-                    let snap = noise * Float(exp(-t * 16.0)) * 0.65
-                    s = body + snap
-                case 2: // Closed Hat
-                    s = noise * Float(exp(-t * 58.0)) * 0.42
-                case 3: // Open Hat
-                    s = noise * Float(exp(-t * 11.0)) * 0.38
-                case 4: // Clap
-                    let burst = (t < 0.035 && Int(t * 100) % 2 == 0) ? 1.0 : exp(-t * 18.0)
-                    s = noise * Float(burst) * 0.6
-                default: // Toms / Perc
-                    let base = 95.0 + Double(voice - 5) * 42.0
-                    let f = base + 55.0 * exp(-t * 26.0)
-                    s = Float(sin(2.0 * .pi * f * t) * exp(-t * 11.0)) * 0.72
+                case 0: // Punchy layered studio Kick (sub sweep + beater click)
+                    let freq = 48.0 + 135.0 * exp(-t * 42.0)
+                    phase += 2.0 * .pi * freq / sampleRate
+                    let sub = Float(sin(phase) * exp(-t * 8.2)) * 0.92
+                    let click = Float(sin(2.0 * .pi * 1600.0 * t) * exp(-t * 180.0)) * 0.28
+                    s = tanh((sub + click) * 1.25)
+                case 1: // Crisp layered studio Snare (warm body + snare wire snap)
+                    let bodyFreq = 185.0 + 45.0 * exp(-t * 50.0)
+                    phase += 2.0 * .pi * bodyFreq / sampleRate
+                    let body = Float(sin(phase) * exp(-t * 19.0)) * 0.52
+                    let wires = hpNoise * Float(exp(-t * 14.5)) * 0.68
+                    let crack = noise * Float(exp(-t * 95.0)) * 0.30
+                    s = tanh((body + wires + crack) * 1.15)
+                case 2: // Tight Closed Hi-Hat (high-passed metallic shimmer)
+                    let metal = Float(sin(2.0 * .pi * 6800.0 * t) * 0.18 + sin(2.0 * .pi * 9400.0 * t) * 0.14)
+                    s = (hpNoise * 0.85 + metal) * Float(exp(-t * 62.0)) * 0.44
+                case 3: // Open Hi-Hat
+                    let metal = Float(sin(2.0 * .pi * 6400.0 * t) * 0.16 + sin(2.0 * .pi * 8900.0 * t) * 0.12)
+                    s = (hpNoise * 0.85 + metal) * Float(exp(-t * 9.5)) * 0.40
+                case 4: // Layered Studio Handclap (3 micro-bursts + tail)
+                    let burst: Double
+                    if t < 0.011 { burst = 0.9 }
+                    else if t < 0.022 { burst = 1.0 }
+                    else if t < 0.032 { burst = 0.95 }
+                    else { burst = exp(-(t - 0.032) * 16.0) * 0.75 }
+                    s = hpNoise * Float(burst) * 0.62
+                default: // Resonant Toms / Perc
+                    let base = 92.0 + Double(voice - 5) * 44.0
+                    let freq = base + 65.0 * exp(-t * 28.0)
+                    phase += 2.0 * .pi * freq / sampleRate
+                    s = Float(sin(phase) * exp(-t * 10.5)) * 0.74
                 }
-                left[startFrame + i] += s * vel
-                right[startFrame + i] += s * vel
+                left[startFrame + i] += s * vel * panL
+                right[startFrame + i] += s * vel * panR
             }
         }
 
-        normalizeStereo(left: &left, right: &right, targetPeak: 0.85)
+        normalizeStereo(left: &left, right: &right, targetPeak: 0.86)
         return writeStereoWAV(left: left, right: right, sampleRate: sampleRate, to: url)
     }
 
@@ -519,14 +706,36 @@ public enum HookAnalyzer {
         var trimmed = Array(samples[startIdx...])
         guard trimmed.count >= 2048 else { return false }
 
-        // Pad or snap cleanly to whole bars so it loops in time when layered
+        // Trim trailing silence too so we measure the actual played riff length accurately
+        var endIdx = trimmed.count - 1
+        while endIdx > 2048 && abs(trimmed[endIdx]) < threshold * 0.6 {
+            endIdx -= 1
+        }
+        trimmed = Array(trimmed[0...min(trimmed.count - 1, endIdx + Int(sampleRate * 0.08))])
+
+        // Snap cleanly to a musical bar count (1, 2, or 4 bars) without leaving dead-air bars
         let beatSec = 60.0 / Double(max(60, min(180, bpm)))
         let barSec = beatSec * 4.0
         let rawSec = Double(trimmed.count) / sampleRate
-        let bars = max(1, Int(ceil(rawSec / barSec)))
+        let bars: Int
+        if rawSec <= barSec * 1.35 {
+            bars = 1
+        } else if rawSec <= barSec * 2.60 {
+            bars = 2
+        } else {
+            bars = 4
+        }
         let targetFrames = Int(Double(bars) * barSec * sampleRate)
         if trimmed.count < targetFrames {
             trimmed.append(contentsOf: [Float](repeating: 0, count: targetFrames - trimmed.count))
+        } else if trimmed.count > targetFrames {
+            trimmed = Array(trimmed.prefix(targetFrames))
+            // Smooth 20 ms tail fade so the loop boundary never clicks
+            let fadeLen = min(Int(sampleRate * 0.02), trimmed.count / 4)
+            for i in 0..<fadeLen {
+                let g = Float(fadeLen - 1 - i) / Float(max(1, fadeLen))
+                trimmed[trimmed.count - fadeLen + i] *= g
+            }
         }
         var left = trimmed
         var right = trimmed
