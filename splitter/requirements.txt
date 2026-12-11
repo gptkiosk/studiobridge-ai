@@ -1,7 +1,10 @@
-# Pinned: Demucs is no longer maintained upstream, and newer torchaudio releases changed how
-# audio files are written.
-torch==2.5.1
-torchaudio==2.5.1
-demucs==4.0.1
+# Demucs 4.1.0 reads and writes audio itself and loads its models as safetensors, so it no
+# longer needs torchaudio, which is what held torch at 2.5.1. Checked on an M4 Mac on
+# 2026-12-11 with both split models, every stem and part, and lyric timing (docs/SPLITTER.md).
+# Moving torch or Demucs: run that same check before merging.
+torch==2.15.0
+demucs==4.1.0
 soundfile
 openai-whisper==20250625
+# Pulled in by torch; versions below 84.1.0 have published vulnerabilities.
+setuptools>=84.1.0

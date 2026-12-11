@@ -13,10 +13,12 @@ processes per request, so memory is released when a song is done.
 
 ## Requirements
 
-- An Apple silicon Mac is recommended. Measured on an M4 with 16 GB: a 38-second song splits in
+- An Apple silicon Mac. PyTorch no longer publishes builds for Intel Macs, and Demucs holds an
+  Intel Mac to a PyTorch release with published vulnerabilities. Measured on an M4 with 16 GB: a 38-second song splits in
   about 15 seconds using about 2 GB of memory, and a three-minute vocal is timed in about 21
   seconds. Idle, the service uses about 20 MB and no CPU.
-- Python 3.11, `ffmpeg` on the `PATH`, and about 1.2 GB of disk (environment plus models).
+- Python 3.11, `ffmpeg` on the `PATH`, and about 2 GB of disk (environment 1 GB, split models
+  0.4 GB, timing model 0.5 GB).
 
 ## Install
 
@@ -88,7 +90,9 @@ Finished jobs are deleted after 45 minutes.
 
 ## Known limits
 
-- Demucs is no longer maintained, so versions are pinned in `requirements.txt`.
+- Versions are pinned in `requirements.txt`. CI only compiles the service, so a torch or Demucs
+  change is checked by hand on the splitter Mac: split a song with both models, fetch every stem
+  and part, and time a vocal.
 - The six-part model's piano separation is the weakest, by its authors' own account.
 - GPU (MPS) execution fails in the pinned PyTorch for this model, so the CPU is used.
 - Plain HTTP on the local network: keep it on a network you trust.
