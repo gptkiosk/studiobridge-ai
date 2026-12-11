@@ -18,9 +18,9 @@ updates:
       timezone: "America/New_York"
     cooldown:
       default-days: 7
-    # torch, torchaudio and demucs are pinned together on purpose (see
-    # splitter/requirements.txt); do not propose bumps for them.
-    ignore:
-      - dependency-name: "torch"
-      - dependency-name: "torchaudio"
-      - dependency-name: "demucs"
+    # torch and Demucs are proposed like everything else, security fixes
+    # included. CI only compiles the splitter, so check a torch or Demucs bump
+    # with a real split before merging (see splitter/requirements.txt).
+    groups:
+      splitter-models:
+        patterns: ["torch", "demucs", "openai-whisper"]
