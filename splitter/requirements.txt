@@ -7,4 +7,4 @@ demucs==4.1.0
 soundfile
 openai-whisper==20250625
 # Pulled in by torch; versions below 84.1.0 have published vulnerabilities.
-setuptools>=84.1.0
+setuptools>=84.2.1
